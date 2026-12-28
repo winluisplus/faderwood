@@ -31,7 +31,7 @@ and pan changes on the timeline, or record them by turning a knob.
 
 ## Try a finished song
 
-**[Download Kitchen Lights](https://github.com/winluisplus/faderwood/releases/latest/download/Kitchen-Lights.zip)**,
+**[Download Kitchen Lights](https://github.com/winluisplus/faderwood/releases/download/v0.1.0/Kitchen-Lights.zip)**,
 unzip it and open it with **File > Open**. It's a short house track with drums, piano and sub
 bass, so you can see how a whole song is put together. [More about it](Examples/README.md)
 
