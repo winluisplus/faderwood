@@ -29,6 +29,12 @@ and pan changes on the timeline, or record them by turning a knob.
 
 ![The mixer, with effects, sends and faders for each track](docs/mixer.png)
 
+## Try a finished song
+
+**[Download Kitchen Lights](https://github.com/winluisplus/faderwood/releases/latest/download/Kitchen-Lights.zip)**,
+unzip it and open it with **File > Open**. It's a short house track with drums, piano and sub
+bass, so you can see how a whole song is put together. [More about it](Examples/README.md)
+
 ## Everything in the box
 
 - Audio, instrument and drum tracks, with looping, trimming, splitting, fades and gain
@@ -126,4 +132,7 @@ crashes on some macOS 13 systems with Xcode 15.2 even for an empty package.
 
 ## Licence
 
-GNU General Public License, version 3 or later. See [LICENSE](LICENSE).
+© 2026 WinLuisPlus. Faderwood is free software under the GNU General Public License, version 3
+or later, and comes with no warranty. See [LICENSE](LICENSE).
+
+The sample song "Kitchen Lights" is under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

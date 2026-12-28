@@ -78,6 +78,16 @@ import FaderwoodCore
         }
     }
 
+    /// The sample as a download has it: only project.json, because git keeps no empty Audio folder.
+    func testSampleSongOpens() throws {
+        let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Examples/Kitchen Lights.faderwood").standardizedFileURL
+        let d = Desk(demo: false); defer { d.close() }
+        let copy = d.root.appendingPathComponent("Kitchen Lights.faderwood"); try FileManager.default.copyItem(at: sample, to: copy)
+        XCTAssertTrue(d.studio.openProject(copy)); XCTAssertNil(d.studio.notice); XCTAssertTrue(d.studio.engine.failures.isEmpty)
+        XCTAssertEqual(d.studio.project.tracks.map(\.name), ["Drums", "Crash", "Soft Piano", "Piano Stabs", "Piano Chops", "Round Sub"])
+        XCTAssertTrue(d.studio.save())
+    }
+
     /// Draws the pictures used in the README: a small song, as it looks in the app.
     func testReadmePictures() throws {
         try XCTSkipIf(ProcessInfo.processInfo.environment["FADERWOOD_SHOTS"] == nil, "only when pictures are wanted")
