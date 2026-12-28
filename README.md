@@ -1,44 +1,64 @@
-# Faderwood
+![Faderwood: a free music studio for your Mac. Record, play, mix and export.](docs/banner.png)
 
-A free, open source music studio for the Mac: record audio, make beats, play a MIDI
-keyboard, edit notes, mix and export. The layout and shortcuts will feel familiar if
-you have used Logic Pro.
+**Welcome!** Faderwood is a place to make music on your Mac. Plug in a keyboard or a
+microphone, lay down a beat, record over it, and mix it into a finished song. It's free,
+it's open source, and if you have used Logic Pro you will find your way around quickly.
 
-![The Faderwood window](docs/screenshot.png)
+[Get started](#get-started) · [Play it with an AKAI MPK](#play-it-with-an-akai-mpk) · [Shortcuts](#shortcuts) · [Free sounds](#free-sounds) · [Help out](#help-out)
 
-## Start
+![A song in Faderwood: drums, piano, guitar, bass and lead on the timeline, with the piano roll open below](docs/studio.png)
 
-You need macOS 13 or later and Xcode 15.
+## Build a beat
+
+Click steps into the drum grid, or play them on your pads. There are four drum kits built
+in, 16 or 32 steps to fill, and swing when it needs to loosen up.
+
+![The drum sequencer with a kick, snare and hi-hat pattern](docs/beats.png)
+
+## Shape the sound
+
+Every synth control is on one screen, and any knob can follow a knob on your controller:
+right-click it, then move the one you want.
+
+![Synth controls for oscillators, filter, envelopes and movement](docs/sound.png)
+
+## Mix it
+
+Faders, sends and effects sit on every track, with a limiter on the master. Draw volume
+and pan changes on the timeline, or record them by turning a knob.
+
+![The mixer, with effects, sends and faders for each track](docs/mixer.png)
+
+## Everything in the box
+
+- Audio, instrument and drum tracks, with looping, trimming, splitting, fades and gain
+- Recording from any input, with count-in, metronome and cycle; each audio pass is kept
+- Piano roll with quantize strength and swing
+- EQ, compressor, drive, chorus, delay, reverb and limiter
+- A synth, four drum kits and the Mac's built-in instruments, with more as free downloads
+- Audio Unit instruments and effects, SFZ instruments and SoundFonts
+- Autosave, recovery after a crash, and export to WAV or M4A, whole or track by track
+
+## Get started
+
+There is no ready-made download yet, so you build the app yourself. You need macOS 13 or
+later and Xcode 15.
 
 ```bash
+git clone https://github.com/winluisplus/faderwood.git
+cd faderwood
 scripts/build-app.sh
-```
-
-```bash
 open build/Faderwood.app
 ```
 
-The app is signed only for the Mac that built it. Sharing a built copy with other people
-needs an Apple developer certificate.
+The app is signed only for the Mac that built it.
 
-## With an AKAI MPK
+## Play it with an AKAI MPK
 
 Plug it in and play. The keys play the selected track and the pads (channel 10) play the
 drum track. The first time it sees an MPK, Faderwood asks you to turn each knob once; after
 that they control volume, pan, reverb, delay and four controls of the current sound.
-Right-click any knob or fader in the app to assign something else. Other MIDI keyboards
-work the same way.
-
-## What it does
-
-- Audio, instrument and drum tracks, with looping, trimming, splitting, fades and gain
-- Recording from any input, with count-in, metronome and cycle; each audio pass is kept
-- Piano roll with quantize strength and swing, and a 16 or 32-step drum sequencer
-- Mixer with EQ, compressor, drive, chorus, delay, reverb and limiter, plus two sends
-- Automation of volume, pan and sends, drawn or recorded from a knob
-- A synth, four drum kits and the Mac's built-in instruments, with more as free downloads
-- Audio Unit instruments and effects, SFZ instruments and SoundFonts
-- Autosave, recovery after a crash, and export to WAV or M4A, whole or track by track
+It was made with an MPK mini 3. Other MIDI keyboards connect the same way.
 
 ## Shortcuts
 
@@ -74,7 +94,11 @@ They are downloaded one instrument at a time from the Library and are not part o
 repository. [GeneralUser GS](https://www.schristiancollins.com) is another good free set:
 download it from its author, then add it with the + button in the Library.
 
-## Working on the code
+## Help out
+
+Found something odd, or missing something you need?
+[Open an issue](https://github.com/winluisplus/faderwood/issues) and say what you were
+doing and which Mac and controller you use. Code is welcome too. Run the tests first:
 
 ```bash
 scripts/test.sh

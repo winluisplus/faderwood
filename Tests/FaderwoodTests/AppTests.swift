@@ -78,6 +78,29 @@ import FaderwoodCore
         }
     }
 
+    /// Draws the pictures used in the README: a small song, as it looks in the app.
+    func testReadmePictures() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["FADERWOOD_SHOTS"] == nil, "only when pictures are wanted")
+        desk { d, s in
+            let bar = s.project.ticksPerBar; var ids = s.project.tracks.map(\.id)
+            s.edit("Song") { p in
+                func add(_ name: String, _ preset: String, _ color: Int, _ clips: [Clip]) { let t = p.addTrack(.instrument, name: name, instrument: Presets.synths.first { $0.instrument.name == preset }!.instrument); p.withChannel(t) { $0.color = color; $0.clips = clips }; ids.append(t) }
+                var low: [Note] = []; for (b, r) in [36, 33, 29, 31].enumerated() { for (st, l) in [(0, 420), (720, 200), (1440, 420), (2160, 200), (2640, 420), (3360, 300)] { low.append(Note(start: b * bar + st, length: l, pitch: st == 2160 ? r + 12 : r, velocity: st == 0 ? 110 : 88)) } }
+                var top: [Note] = []; for (b, ps) in [[76, 79, 76, 72], [76, 72, 69, 72], [77, 76, 72, 69], [74, 79, 77, 74]].enumerated() { for (n, q) in ps.enumerated() { top.append(Note(start: b * bar + [0, 1440, 1920, 3120][n], length: [1300, 420, 1100, 640][n], pitch: q, velocity: 80 + n * 8)) } }
+                add("Bass", "Rubber Bass", 4, [Clip(name: "Bass line", start: bar * 2, length: bar * 4, content: .midi(low))])
+                add("Lead", "Soft Square", 3, [Clip(name: "Melody", start: bar * 4, length: bar * 4, content: .midi(top))])
+                p.loopClip(p.channel(ids[3])!.clips[0].id, to: bar * 8)
+                p.withChannel(ids[2]) { $0.name = "Guitar"; $0.clips[0].name = "Guitar take"; $0.pan = -0.1; $0.sendA = 0.45; $0.sendB = 0.2; $0.effects = [Effect(.eq), Effect(.compressor)] }
+                p.withChannel(ids[4]) { $0.pan = 0.3; $0.sendB = 0.35; $0.effects = [Effect(.chorus)] }; p.withChannel(ids[3]) { $0.volume = 0.68; $0.effects = [Effect(.compressor)] }
+            }
+            s.showLibrary = true; s.selectedClips = []; s.seek(bar * 5)
+            s.selectedTrack = ids[4]; s.open(s.project.channel(ids[4])!.clips[0].id); s.automationShown[ids[1]] = .volume; d.shot("studio")
+            s.automationShown = [:]; s.selectedTrack = ids[0]; s.open(s.project.channel(ids[0])!.clips[0].id); d.shot("beats")
+            s.selectedTrack = ids[2]; s.panel = .mixer; d.shot("mixer")
+            s.selectedTrack = ids[4]; s.panel = .sound; d.shot("sound")
+        }
+    }
+
     func testClipsMoveTrimLoopCopyAndSplitWithTheMouse() throws {
         desk { d, s in
             let v = d.find(TracksView.self), row = Theme.rowHeight, bar = s.project.ticksPerBar; s.snap = 240
