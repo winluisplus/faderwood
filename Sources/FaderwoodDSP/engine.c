@@ -1,0 +1,421 @@
+#include "internal.h"
+#include <stdatomic.h>
+#include <os/lock.h>
+#include <fenv.h>
+#include <mach/mach_time.h>
+
+#define RING 1024
+#define RETIRED 256
+#define ACTIVE 128
+#define EVENTS 512
+#define MONITOR 16384
+
+typedef enum { CMD_PLAY, CMD_STOP, CMD_SEEK, CMD_MIDI, CMD_PANIC } CommandType;
+typedef struct { CommandType type; int64_t a, b; int32_t slot; uint8_t m[3]; } Command;
+typedef struct { int64_t end; uint8_t pitch; uint8_t on; } ActiveNote;
+
+typedef struct {
+    ActiveNote active[ACTIVE];
+    float left, right, sends[2];
+    int primed;
+} SlotState;
+
+struct OvEngine {
+    _Atomic(const OvSnapshot *) pending;
+    const OvSnapshot *current;
+    void *retired[RETIRED]; _Atomic uint32_t retiredHead, retiredTail;
+
+    Command ring[RING]; _Atomic uint32_t head, tail;
+    os_unfair_lock producers;
+
+    int playing, stopping;
+    int64_t position, elapsed, gate, time;
+    int startFade;
+    int releaseAll;
+
+    _Atomic uint32_t clockSequence; OvClock clock;
+
+    SlotState slots[OV_MAX_SLOTS];
+    _Atomic uint32_t peaks[OV_MAX_SLOTS][2];
+    _Atomic uint32_t load;
+
+    float clickPhase, clickStep, clickLevel;
+
+    float monitor[2][MONITOR]; _Atomic uint64_t monitorWrite; double monitorRead; _Atomic double monitorRatio;
+    float monitorBlock[2][OV_BLOCK];
+
+    float buses[2][2][OV_BLOCK], master[2][OV_BLOCK];
+    Command live[RING]; int liveCount;
+};
+
+float ov_fader_gain(float p) { p = ov_clamp(p, 0, 1); return 2.0f * p * p * p; }
+static float send_gain(float p) { p = ov_clamp(p, 0, 1); return p * p * p; }
+
+OvEngine *ov_engine_create(void) {
+    OvEngine *e = calloc(1, sizeof(OvEngine));
+    e->producers = OS_UNFAIR_LOCK_INIT;
+    atomic_store(&e->monitorRatio, 1.0);
+    return e;
+}
+void ov_engine_destroy(OvEngine *e) { free(e); }
+
+// MARK: main thread side
+
+void *ov_publish(OvEngine *e, const OvSnapshot *s) {
+    const OvSnapshot *old = atomic_exchange(&e->pending, s);
+    return old ? old->owner : NULL;
+}
+void *ov_collect(OvEngine *e) {
+    uint32_t t = atomic_load_explicit(&e->retiredTail, memory_order_relaxed);
+    if (t == atomic_load_explicit(&e->retiredHead, memory_order_acquire)) return NULL;
+    void *o = e->retired[t % RETIRED];
+    atomic_store_explicit(&e->retiredTail, t + 1, memory_order_release);
+    return o;
+}
+static void push(OvEngine *e, Command c) {
+    os_unfair_lock_lock(&e->producers);
+    uint32_t h = atomic_load_explicit(&e->head, memory_order_relaxed);
+    if (h - atomic_load_explicit(&e->tail, memory_order_acquire) < RING) {
+        e->ring[h % RING] = c;
+        atomic_store_explicit(&e->head, h + 1, memory_order_release);
+    }
+    os_unfair_lock_unlock(&e->producers);
+}
+void ov_play(OvEngine *e, int64_t p, int64_t countIn) { push(e, (Command){ .type = CMD_PLAY, .a = p, .b = countIn }); }
+void ov_stop(OvEngine *e) { push(e, (Command){ .type = CMD_STOP }); }
+void ov_seek(OvEngine *e, int64_t p) { push(e, (Command){ .type = CMD_SEEK, .a = p }); }
+void ov_panic(OvEngine *e) { push(e, (Command){ .type = CMD_PANIC }); }
+void ov_midi(OvEngine *e, int32_t slot, uint8_t s, uint8_t a, uint8_t b) {
+    push(e, (Command){ .type = CMD_MIDI, .slot = slot, .m = { s, a, b } });
+}
+OvClock ov_clock(OvEngine *e) {
+    OvClock c; uint32_t a, b;
+    do {
+        a = atomic_load_explicit(&e->clockSequence, memory_order_acquire);
+        c = e->clock;
+        atomic_thread_fence(memory_order_acquire);
+        b = atomic_load_explicit(&e->clockSequence, memory_order_relaxed);
+    } while (a != b || (a & 1));
+    return c;
+}
+static float take(_Atomic uint32_t *v) { union { uint32_t i; float f; } u; u.i = atomic_exchange(v, 0); return u.f; }
+static void raise_peak(_Atomic uint32_t *v, float x) {
+    union { uint32_t i; float f; } u; u.i = atomic_load_explicit(v, memory_order_relaxed);
+    if (x > u.f) { u.f = x; atomic_store_explicit(v, u.i, memory_order_relaxed); }
+}
+float ov_take_peak(OvEngine *e, int32_t slot, int32_t ch) {
+    return slot >= 0 && slot < OV_MAX_SLOTS ? take(&e->peaks[slot][ch & 1]) : 0;
+}
+float ov_take_load(OvEngine *e) { return take(&e->load); }
+
+void ov_monitor_configure(OvEngine *e, double rate) { atomic_store(&e->monitorRatio, rate / OV_SAMPLE_RATE); }
+void ov_monitor_write(OvEngine *e, const float *l, const float *r, int32_t n) {
+    uint64_t w = atomic_load_explicit(&e->monitorWrite, memory_order_relaxed);
+    for (int i = 0; i < n; i++) {
+        e->monitor[0][(w + i) % MONITOR] = l[i];
+        e->monitor[1][(w + i) % MONITOR] = r[i];
+    }
+    atomic_store_explicit(&e->monitorWrite, w + n, memory_order_release);
+}
+void ov_prefetch(const OvSource *s, int64_t from, int64_t frames) {
+    if (from < 0) { frames += from; from = 0; }
+    if (from + frames > s->frames) frames = s->frames - from;
+    if (frames <= 0) return;
+    size_t size = s->channels * (s->f32 ? 4 : 2);
+    const volatile char *p = s->f32 ? (const char *)s->f32 : (const char *)s->i16;
+    volatile char sink;
+    for (int64_t b = from * size; b < (from + frames) * (int64_t)size; b += 4096) sink = p[b];
+    (void)sink;
+}
+
+// MARK: audio thread side
+
+static void adopt(OvEngine *e) {
+    if (!atomic_load_explicit(&e->pending, memory_order_relaxed)) return;
+    uint32_t h = atomic_load_explicit(&e->retiredHead, memory_order_relaxed);
+    if (h - atomic_load_explicit(&e->retiredTail, memory_order_acquire) >= RETIRED) return; // collected late: keep playing the old one
+    const OvSnapshot *s = atomic_exchange(&e->pending, NULL);
+    if (!s) return;
+    if (e->current) {
+        e->retired[h % RETIRED] = e->current->owner;
+        atomic_store_explicit(&e->retiredHead, h + 1, memory_order_release);
+    }
+    e->current = s;
+}
+
+static void begin(OvEngine *e, int64_t position, int64_t countIn) {
+    e->position = position - countIn; e->gate = position; e->elapsed = -countIn;
+    e->startFade = 1; e->releaseAll = 1; e->clickLevel = 0;
+}
+static void commands(OvEngine *e) {
+    uint32_t t = atomic_load_explicit(&e->tail, memory_order_relaxed);
+    uint32_t h = atomic_load_explicit(&e->head, memory_order_acquire);
+    e->liveCount = 0;
+    for (; t != h; t++) {
+        Command c = e->ring[t % RING];
+        switch (c.type) {
+            case CMD_PLAY: begin(e, c.a, c.b); e->playing = 1; e->stopping = 0; break;
+            case CMD_STOP: if (e->playing) e->stopping = 1; break;
+            case CMD_SEEK: begin(e, c.a, 0); break;
+            case CMD_PANIC: e->releaseAll = 2; break;
+            case CMD_MIDI: e->live[e->liveCount++] = c; break;
+        }
+    }
+    atomic_store_explicit(&e->tail, t, memory_order_release);
+}
+
+static float curve(const OvCurve *c, float fallback, int64_t p) {
+    if (c->count == 0) return fallback;
+    if (p <= c->points[0].position) return c->points[0].value;
+    int lo = 0, hi = c->count - 1;
+    if (p >= c->points[hi].position) return c->points[hi].value;
+    while (hi - lo > 1) { int m = (lo + hi) / 2; if (c->points[m].position <= p) lo = m; else hi = m; }
+    const OvPoint *a = &c->points[lo], *b = &c->points[hi];
+    float t = (float)((double)(p - a->position) / (double)(b->position - a->position));
+    return a->value + (b->value - a->value) * t;
+}
+
+typedef struct { OvEvent e[EVENTS]; int count; } EventList;
+static void emit(EventList *l, int offset, uint8_t s, uint8_t a, uint8_t b) {
+    if (l->count >= EVENTS) return;
+    int i = l->count++;
+    while (i > 0 && l->e[i - 1].offset > offset) { l->e[i] = l->e[i - 1]; i--; }
+    l->e[i] = (OvEvent){ offset, s, a, b };
+}
+
+static void gather(OvEngine *e, const OvTrack *t, EventList *out, int n, int content) {
+    SlotState *st = &e->slots[t->slot];
+    out->count = 0;
+    if (e->releaseAll) {
+        for (int i = 0; i < ACTIVE; i++) if (st->active[i].on) { emit(out, 0, 0x80, st->active[i].pitch, 0); st->active[i].on = 0; }
+        if (e->releaseAll == 2) emit(out, 0, 0xB0, 123, 0);
+    }
+    for (int i = 0; i < e->liveCount; i++) {
+        Command *c = &e->live[i];
+        if (c->slot < 0 || c->slot == t->slot) emit(out, 0, c->m[0], c->m[1], c->m[2]);
+    }
+    if (!e->playing) return;
+    int64_t p = e->position;
+    for (int i = 0; i < ACTIVE; i++) {
+        ActiveNote *a = &st->active[i];
+        if (a->on && a->end < p + n) {
+            emit(out, (int)(a->end > p ? a->end - p : 0), 0x80, a->pitch, 0); a->on = 0;
+        }
+    }
+    if (!content) return;
+    int lo = 0, hi = t->noteCount;
+    while (lo < hi) { int m = (lo + hi) / 2; if (t->notes[m].start < p) lo = m + 1; else hi = m; }
+    for (; lo < t->noteCount && t->notes[lo].start < p + n; lo++) {
+        const OvNote *k = &t->notes[lo];
+        int offset = (int)(k->start - p), freeSlot = -1;
+        for (int i = 0; i < ACTIVE; i++) {
+            ActiveNote *a = &st->active[i];
+            if (a->on && a->pitch == k->pitch) { emit(out, offset, 0x80, k->pitch, 0); a->on = 0; }
+            if (!a->on && freeSlot < 0) freeSlot = i;
+        }
+        if (freeSlot < 0 || out->count > EVENTS - ACTIVE) continue;
+        int64_t end = k->start + (k->length > 0 ? k->length : 1);
+        emit(out, offset, 0x90, k->pitch, k->velocity);
+        if (end < p + n) emit(out, (int)(end - p), 0x80, k->pitch, 0);
+        else st->active[freeSlot] = (ActiveNote){ end, k->pitch, 1 };
+    }
+}
+
+static inline float source_at(const OvSource *s, int64_t frame, int ch) {
+    int64_t i = frame * s->channels + (ch < s->channels ? ch : 0);
+    return s->f32 ? s->f32[i] : s->i16[i] * (1.0f / 32768.0f);
+}
+
+static void regions(OvEngine *e, const OvTrack *t, float *l, float *r, int n) {
+    int64_t p = e->position;
+    for (int i = 0; i < t->regionCount; i++) {
+        const OvRegion *g = &t->regions[i];
+        if (g->start >= p + n || g->start + g->length <= p) continue;
+        int from = g->start > p ? (int)(g->start - p) : 0;
+        int to = g->start + g->length < p + n ? (int)(g->start + g->length - p) : n;
+        int fade = e->startFade && g->start < p;
+        for (int k = from; k < to; k++) {
+            int64_t at = p + k - g->start, frame = g->offset + at;
+            if (frame < 0) continue;
+            if (frame >= g->source.frames) break;
+            float gain = g->gain;
+            if (at < g->fadeIn) gain *= (float)at / g->fadeIn;
+            if (g->length - at < g->fadeOut) gain *= (float)(g->length - at) / g->fadeOut;
+            if (fade) gain *= (float)k / n;
+            if (e->stopping) gain *= 1.0f - (float)k / n;
+            l[k] += source_at(&g->source, frame, 0) * gain;
+            r[k] += source_at(&g->source, frame, 1) * gain;
+        }
+    }
+}
+
+static void read_monitor(OvEngine *e, int n) {
+    uint64_t w = atomic_load_explicit(&e->monitorWrite, memory_order_acquire);
+    double ratio = atomic_load_explicit(&e->monitorRatio, memory_order_relaxed);
+    double fill = (double)w - e->monitorRead;
+    // Hold a small cushion: devices deliver input in bursts of up to 512 frames.
+    if (fill > 4096 || fill < 0) { e->monitorRead = w > 768 ? (double)(w - 768) : 0; fill = (double)w - e->monitorRead; }
+    if (fill < n * ratio + 2) { memset(e->monitorBlock, 0, sizeof e->monitorBlock); return; }
+    for (int i = 0; i < n; i++) {
+        uint64_t a = (uint64_t)e->monitorRead; float f = (float)(e->monitorRead - a);
+        for (int c = 0; c < 2; c++)
+            e->monitorBlock[c][i] = e->monitor[c][a % MONITOR] * (1 - f) + e->monitor[c][(a + 1) % MONITOR] * f;
+        e->monitorRead += ratio;
+    }
+}
+
+static void metronome(OvEngine *e, const OvSnapshot *s, float *l, float *r, int n) {
+    int counting = e->position < e->gate;
+    double beat = s->samplesPerBeat;
+    for (int i = 0; i < n; i++) {
+        if (e->playing && (s->metronome || counting) && beat > 0) {
+            int64_t p = e->position + i;
+            int64_t b = (int64_t)floor((double)p / beat + 0.5);
+            if ((int64_t)llround(b * beat) == p) {
+                int64_t inBar = ((b % s->beatsPerBar) + s->beatsPerBar) % s->beatsPerBar;
+                e->clickStep = (inBar == 0 ? 1760.0f : 1174.7f) / OV_SAMPLE_RATE;
+                e->clickPhase = 0; e->clickLevel = inBar == 0 ? 1.0f : 0.7f;
+            }
+        }
+        if (e->clickLevel > 0.0005f) {
+            float x = sinf(6.2831853f * e->clickPhase) * e->clickLevel * s->metronomeLevel;
+            e->clickPhase += e->clickStep; if (e->clickPhase >= 1) e->clickPhase -= 1;
+            e->clickLevel *= 0.9975f;
+            l[i] += x; r[i] += x;
+        }
+    }
+}
+
+static void block(OvEngine *e, float *outL, float *outR, int n) {
+    const OvSnapshot *s = e->current;
+    memset(outL, 0, n * 4); memset(outR, 0, n * 4);
+    if (!s) return;
+    memset(e->buses, 0, sizeof e->buses); memset(e->master, 0, sizeof e->master);
+    int content = e->playing && e->position >= e->gate;
+    OvContext ctx = { s->samplesPerBeat, e->time, e->playing, e->position };
+    read_monitor(e, n);
+    int bus = 0;
+    EventList events;
+
+    for (int i = 0; i < s->trackCount; i++) {
+        const OvTrack *t = &s->tracks[i];
+        SlotState *st = &e->slots[t->slot];
+        float L[OV_BLOCK] = { 0 }, R[OV_BLOCK] = { 0 };
+
+        if (t->kind == OV_TRACK_INSTRUMENT) {
+            gather(e, t, &events, n, content);
+            if (t->instrument.node) t->instrument.node->process(t->instrument.node, &t->instrument, &ctx, events.e, events.count, L, R, n);
+        } else if (t->kind == OV_TRACK_AUDIO) {
+            if (content) regions(e, t, L, R, n);
+            if (t->monitor) for (int k = 0; k < n; k++) { L[k] += e->monitorBlock[0][k]; R[k] += e->monitorBlock[1][k]; }
+        } else if (t->kind == OV_TRACK_BUS) {
+            memcpy(L, e->buses[bus & 1][0], n * 4); memcpy(R, e->buses[bus & 1][1], n * 4); bus++;
+        } else {
+            memcpy(L, e->master[0], n * 4); memcpy(R, e->master[1], n * 4);
+        }
+
+        for (int f = 0; f < t->fxCount; f++)
+            if (t->fx[f].node && !t->fx[f].bypass)
+                t->fx[f].node->process(t->fx[f].node, &t->fx[f], &ctx, NULL, 0, L, R, n);
+
+        // Gains are evaluated at the end of the block and ramped across it.
+        int64_t at = e->position + (e->playing ? n : 0);
+        float g = t->audible ? ov_fader_gain(curve(&t->volumeCurve, t->volume, at)) : 0;
+        float pan = ov_clamp(curve(&t->panCurve, t->pan, at), -1, 1);
+        float angle = (pan + 1) * 0.78539816f;
+        // Equal power, unity in the centre.
+        float gl = t->kind == OV_TRACK_MASTER ? g : g * cosf(angle) * 1.41421356f;
+        float gr = t->kind == OV_TRACK_MASTER ? g : g * sinf(angle) * 1.41421356f;
+        float gs[2] = { 0, 0 };
+        if (t->kind <= OV_TRACK_AUDIO) for (int k = 0; k < 2; k++) gs[k] = send_gain(curve(&t->sendCurves[k], t->sends[k], at));
+        if (!st->primed) { st->left = gl; st->right = gr; st->sends[0] = gs[0]; st->sends[1] = gs[1]; st->primed = 1; }
+        float dl = (gl - st->left) / n, dr = (gr - st->right) / n;
+        float peakL = 0, peakR = 0;
+        float *toL = t->kind == OV_TRACK_MASTER ? outL : e->master[0];
+        float *toR = t->kind == OV_TRACK_MASTER ? outR : e->master[1];
+        for (int k = 0; k < n; k++) {
+            float a = L[k] * (st->left + dl * (k + 1)), b = R[k] * (st->right + dr * (k + 1));
+            if (!isfinite(a) || !isfinite(b)) a = b = 0;
+            L[k] = a; R[k] = b; toL[k] += a; toR[k] += b;
+            float x = fabsf(a), y = fabsf(b);
+            if (x > peakL) peakL = x;
+            if (y > peakR) peakR = y;
+        }
+        st->left = gl; st->right = gr;
+        for (int q = 0; q < 2; q++) {
+            float d = (gs[q] - st->sends[q]) / n;
+            if (gs[q] > 0 || st->sends[q] > 0)
+                for (int k = 0; k < n; k++) {
+                    float x = st->sends[q] + d * (k + 1);
+                    e->buses[q][0][k] += L[k] * x; e->buses[q][1][k] += R[k] * x;
+                }
+            st->sends[q] = gs[q];
+        }
+        raise_peak(&e->peaks[t->slot][0], peakL); raise_peak(&e->peaks[t->slot][1], peakR);
+    }
+    metronome(e, s, outL, outR, n);
+    e->releaseAll = 0; e->startFade = 0; e->liveCount = 0;
+}
+
+void ov_render(OvEngine *e, float *left, float *right, int32_t frames, uint64_t hostTime) {
+    fenv_t saved; fegetenv(&saved);
+    fesetenv(FE_DFL_DISABLE_DENORMS_ENV);
+    uint64_t began = mach_absolute_time();
+    adopt(e);
+    commands(e);
+
+    uint32_t q = atomic_load_explicit(&e->clockSequence, memory_order_relaxed);
+    atomic_store_explicit(&e->clockSequence, q + 1, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+    e->clock = (OvClock){ e->position, e->elapsed, hostTime, e->playing && !e->stopping };
+    atomic_store_explicit(&e->clockSequence, q + 2, memory_order_release);
+
+    int done = 0;
+    while (done < frames) {
+        int n = frames - done; if (n > OV_BLOCK) n = OV_BLOCK;
+        const OvSnapshot *s = e->current;
+        int cycling = 0;
+        if (e->playing && s) {
+            if (e->position < e->gate) { if (e->gate - e->position < n) n = (int)(e->gate - e->position); }
+            else if (s->cycleOn && s->cycleEnd - s->cycleStart >= OV_BLOCK && e->position < s->cycleEnd) {
+                cycling = 1;
+                if (s->cycleEnd - e->position < n) n = (int)(s->cycleEnd - e->position);
+            }
+        }
+        block(e, left + done, right + done, n);
+        done += n; e->time += n;
+        if (e->playing) {
+            e->position += n; e->elapsed += n;
+            if (e->stopping) { e->playing = e->stopping = 0; e->releaseAll = 1; }
+            else if (cycling && e->position == s->cycleEnd) {
+                e->position = e->gate = s->cycleStart; e->startFade = 1; e->releaseAll = 1;
+            }
+        }
+    }
+    static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
+    double used = (double)(mach_absolute_time() - began) * tb.numer / tb.denom * 1e-9;
+    raise_peak(&e->load, (float)(used * OV_SAMPLE_RATE / frames));
+    fesetenv(&saved);
+}
+
+void ov_reset(OvEngine *e) {
+    adopt(e); commands(e);
+    e->playing = e->stopping = e->liveCount = 0; e->clickLevel = 0;
+    memset(e->slots, 0, sizeof e->slots);
+    if (e->current) for (int i = 0; i < e->current->trackCount; i++) {
+        const OvTrack *t = &e->current->tracks[i];
+        if (t->instrument.node) t->instrument.node->reset(t->instrument.node);
+        for (int f = 0; f < t->fxCount; f++) if (t->fx[f].node) t->fx[f].node->reset(t->fx[f].node);
+    }
+}
+
+OvNode *ov_node_create(OvNodeType type) {
+    switch (type) {
+        case OV_NODE_SYNTH: return ov_synth_create();
+        case OV_NODE_DRUMS: return ov_drums_create();
+        case OV_NODE_SAMPLER: return ov_sampler_create();
+        case OV_NODE_AUDIO_UNIT: return NULL;
+        default: return ov_effect_create(type);
+    }
+}
+void ov_node_destroy(OvNode *n) { if (n) n->destroy(n); }

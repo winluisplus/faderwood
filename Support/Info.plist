@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>org.faderwood.Faderwood</string>
+  <key>CFBundleName</key><string>Faderwood</string>
+  <key>CFBundleExecutable</key><string>Faderwood</string>
+  <key>CFBundleIconFile</key><string>Faderwood</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Faderwood records from your microphone or audio interface when you test an input, monitor it or press Record.</string>
+  <key>CFBundleDocumentTypes</key><array><dict>
+    <key>CFBundleTypeName</key><string>Faderwood Project</string><key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Owner</string><key>LSItemContentTypes</key><array><string>org.faderwood.project</string><string>org.overdub.project</string></array>
+    <key>LSTypeIsPackage</key><true/></dict></array>
+  <key>UTExportedTypeDeclarations</key><array><dict>
+    <key>UTTypeIdentifier</key><string>org.faderwood.project</string><key>UTTypeDescription</key><string>Faderwood Project</string>
+    <key>UTTypeConformsTo</key><array><string>com.apple.package</string><string>public.composite-content</string></array>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>faderwood</string></array></dict></dict></array>
+  <key>UTImportedTypeDeclarations</key><array><dict>
+    <key>UTTypeIdentifier</key><string>org.overdub.project</string><key>UTTypeDescription</key><string>Overdub Project</string>
+    <key>UTTypeConformsTo</key><array><string>com.apple.package</string><string>public.composite-content</string></array>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>overdub</string></array></dict></dict></array>
+</dict></plist>

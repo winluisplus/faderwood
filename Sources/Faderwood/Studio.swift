@@ -1,0 +1,520 @@
+import AppKit
+import Combine
+import FaderwoodAudio
+import FaderwoodCore
+import SwiftUI
+
+/// Position and meters change thirty times a second, so they live apart from the project.
+@MainActor final class Live: ObservableObject {
+    @Published var tick = 0
+    @Published var load: Float = 0
+    @Published var input: Float = 0
+    var peaks: [UUID: (Float, Float)] = [:]
+    let frame = PassthroughSubject<Void, Never>()
+}
+
+/// Horizontal view of the timeline, shared by ruler, tracks and playhead.
+@MainActor final class TimelineView_State: ObservableObject {
+    @Published var scroll: CGFloat = 0
+    @Published var pointsPerTick: CGFloat = 0.03
+    var width: CGFloat = 800
+    func x(_ tick: Int) -> CGFloat { CGFloat(tick) * pointsPerTick - scroll }
+    func tick(_ x: CGFloat) -> Int { max(0, Int((x + scroll) / pointsPerTick)) }
+    func zoom(_ factor: CGFloat, at x: CGFloat) {
+        let t = (x + scroll) / pointsPerTick
+        pointsPerTick = min(max(pointsPerTick * factor, 0.002), 0.6); scroll = max(0, t * pointsPerTick - x)
+    }
+}
+
+enum BottomPanel: String, CaseIterable { case editor = "Editor", sound = "Sound", mixer = "Mixer" }
+
+struct Notice: Identifiable, Equatable { let id = UUID(); var text: String; var isError = false; var action: String?; var perform: (() -> Void)?
+    static func == (a: Notice, b: Notice) -> Bool { a.id == b.id } }
+
+struct Preferences: Codable {
+    var outputUID: String?, inputUID: String?, inputLeft = 0, inputStereo = false
+    var recordingOffset = 0.0            // milliseconds; positive moves takes later
+    var controls: [ControlID: ControlTarget] = [:]
+    var knobsAreSetUp = false
+    var lastProject: String?
+    static var store = UserDefaults.standard
+    static func load() -> Preferences { store.data(forKey: "preferences").flatMap { try? JSONDecoder().decode(Preferences.self, from: $0) } ?? Preferences() }
+    func save() { Self.store.set(try? JSONEncoder().encode(self), forKey: "preferences") }
+    static let knobOrder: [ControlTarget] = [.selected(.volume), .selected(.pan), .selected(.sendA), .selected(.sendB), .macro(0), .macro(1), .macro(2), .macro(3)]
+}
+
+@MainActor final class Studio: ObservableObject {
+    static let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Faderwood")
+
+    @Published private(set) var project = Project()
+    @Published var selectedTrack: UUID? { didSet { if selectedTrack != oldValue { route() } } }
+    @Published var selectedClips: Set<UUID> = []
+    @Published var openClip: UUID?
+    @Published var automationShown: [UUID: AutomationTarget] = [:]
+    @Published var panel: BottomPanel? = .editor
+    @Published var showLibrary = true
+    @Published var snap = 240                     // ticks; 0 = off
+    @Published var isPlaying = false
+    @Published var isRecording = false
+    @Published var isSaving = false
+    @Published var notice: Notice?
+    @Published var controllers: [String] = []
+    @Published var learning: ControlTarget?
+    @Published var showKnobSetup = false
+    @Published var showExport = false
+    @Published var exportProgress: Double?
+    @Published var typing = false                 // computer keyboard plays notes
+    @Published var typingOctave = 4
+    @Published private(set) var file: ProjectFile
+    @Published private(set) var isUntitled = true
+    @Published private(set) var isDirty = false
+    @Published var preferences = Preferences.load() { didSet { preferences.save(); route() } }
+    @Published var devices: [AudioDevice] = AudioDevices.all()
+    @Published var downloads: [String: Double] = [:]
+    @Published var installed: [InstalledInstrument] = []
+    @Published var soundsRevision = 0             // bumped when something finishes loading
+
+    @Published var selectedNotes: Set<UUID> = []
+    @Published var grid = 240
+    @Published var strength = 1.0
+    @Published var noteSwing = 0.0
+    @Published var held: Set<Int> = []            // keys sounding right now, for the piano roll
+
+    let live = Live(), timeline = TimelineView_State(), editorSpan = TimelineView_State()
+    let library: SoundLibrary, engine: AudioEngine, midi: MidiInput, input: AudioInput
+    var history = History()
+    private var timer: Timer?, engineDirty = false, autosave: DispatchWorkItem?, frames = 0
+    private var knobValues: [ControlID: Int] = [:], heardControls: [Int] = []
+    var recordedAutomation: [String: (UUID, AutomationTarget, [AutomationPoint])] = [:]
+    var clipboard: [(Int, Clip)] = []
+    var recordStart = 0, recordClock: RecordClock?, takeTracks: [UUID] = []
+    private var waveforms: [String: [Float]] = [:], drawing: Set<String> = []
+    var onKnobHeard: ((ControlID) -> Void)?
+
+    init(root: URL = Studio.support, live start: Bool = true) {
+        library = SoundLibrary(root: root.appendingPathComponent("Sounds"))
+        engine = AudioEngine(library: library); midi = MidiInput(engine: engine); input = AudioInput(engine: engine)
+        file = ProjectFile(root.appendingPathComponent("Untitled/Untitled.faderwood"))
+        self.root = root
+        installed = library.installed()
+        engine.onChange = { [weak self] in self?.soundsRevision += 1 }
+        engine.onOutputChange = { [weak self] in self?.outputChanged() }
+        midi.onDevices = { [weak self] names in
+            guard let self else { return }
+            let new = names.filter { !self.controllers.contains($0) }; self.controllers = names
+            if !self.preferences.knobsAreSetUp, new.contains(where: { $0.localizedCaseInsensitiveContains("MPK") }) { self.showKnobSetup = true }
+        }
+        midi.onNote = { [weak self] p, on in if on { self?.held.insert(p) } else { self?.held.remove(p) } }
+        midi.onControl = { [weak self] c, v in self?.control(c, v) }
+        if start {
+            engine.start(outputUID: preferences.outputUID); midi.start()
+            if let e = engine.outputError { notice = Notice(text: e, isError: true) }
+            AudioDevices.observe { [weak self] in Task { @MainActor [weak self] in self?.devicesChanged() } }
+        }
+        let t = Timer(timeInterval: 1 / 30, repeats: true) { [weak self] _ in Task { @MainActor [weak self] in self?.frame() } }
+        RunLoop.main.add(t, forMode: .common); timer = t
+    }
+    let root: URL
+
+    // MARK: Editing
+
+    /// Every change goes through here. Changes that share a key undo as one.
+    func edit(_ name: String, key: String? = nil, _ body: (inout Project) -> Void) {
+        let before = project; var p = project; body(&p)
+        guard p != before else { return }
+        history.record(before, name: name, key: key); set(p)
+    }
+    func endEdit() { history.endGroup() }
+    private func set(_ p: Project) {
+        project = p; isDirty = true; engineDirty = true
+        let ids = Set(p.tracks.flatMap(\.clips).map(\.id))
+        if !selectedClips.isSubset(of: ids) { selectedClips.formIntersection(ids) }
+        if let o = openClip, !ids.contains(o) { openClip = nil }
+        if selectedTrack == nil || p.channel(selectedTrack!) == nil { selectedTrack = p.tracks.first?.id }
+        autosave?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.writeAutosave() }; autosave = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: w)
+    }
+    func undo() { guard !isRecording, let p = history.undo(project) else { return }; set(p) }
+    func redo() { guard !isRecording, let p = history.redo(project) else { return }; set(p) }
+    func flush() { engineDirty = false; engine.update(project); route() }
+
+    var track: Track? { selectedTrack.flatMap(project.channel) }
+    /// Where new notes go: the selected track, or the first instrument when an audio track is selected.
+    var playedTrack: Track? {
+        if let t = track, t.playsNotes { return t }
+        return project.tracks.first { $0.kind == .instrument } ?? project.tracks.first { $0.kind == .drums }
+    }
+    var padTrack: Track? { if let t = track, t.kind == .drums { return t }; return project.tracks.first { $0.kind == .drums } }
+    private func route() {
+        midi.route(melodic: engine.slot(playedTrack?.id), drums: engine.slot(padTrack?.id), mapped: Set(preferences.controls.keys))
+    }
+
+    // MARK: Transport
+
+    func togglePlay() { if isRecording { stopRecording() } else if isPlaying { stop() } else { play() } }
+    func play(countIn: Int = 0) {
+        if engineDirty { flush() }
+        engine.prefetch(); engine.play(from: live.tick, countInBars: countIn); isPlaying = true
+    }
+    func stop() {
+        if isRecording { stopRecording(); return }
+        if !isPlaying { seek(project.cycle.on ? project.cycle.start : 0); return }     // stopping twice returns to the start
+        engine.stop(); isPlaying = false
+    }
+    func seek(_ tick: Int) { guard !isRecording else { return }; live.tick = max(0, tick); engine.seek(live.tick); live.frame.send(); if isPlaying { engine.prefetch() } }
+
+    private func frame() {
+        frames += 1
+        if engineDirty { flush() }
+        engine.collect()
+        if isPlaying {
+            let t = project.ticks(engine.position)
+            if t != live.tick { live.tick = t; follow() }
+            if frames % 10 == 0 { engine.prefetch() }
+            if !isRecording, !project.cycle.on, t > project.contentEnd + project.ticksPerBar * 2, project.contentEnd > 0 { stop() }
+        }
+        for t in project.channels {
+            let (l, r) = engine.peak(t.id), old = live.peaks[t.id] ?? (0, 0)
+            live.peaks[t.id] = (max(l, old.0 * 0.86), max(r, old.1 * 0.86))       // falls about 40 dB a second
+        }
+        if input.isOpen { live.input = max(input.peak, live.input * 0.86) }
+        if frames % 15 == 0 { live.load = engine.load }
+        live.frame.send()
+    }
+    private func follow() {
+        let x = timeline.x(live.tick)
+        if x > timeline.width * 0.9 || x < 0 { timeline.scroll = max(0, CGFloat(live.tick) * timeline.pointsPerTick - timeline.width * 0.1) }
+    }
+
+    // MARK: Controllers
+
+    func control(_ id: ControlID, _ v: Int) {
+        if let f = onKnobHeard { f(id); knobValues[id] = v; return }
+        if let l = learning {
+            preferences.controls = preferences.controls.filter { $0.value != l }; preferences.controls[id] = l
+            learning = nil; knobValues[id] = v; notice = Notice(text: "\(name(l)) now follows that control."); return
+        }
+        guard let target = preferences.controls[id] else { return }
+        let old = knobValues[id]; knobValues[id] = v
+        guard let old, old != v, let now = value(target) else { return }              // the first message only tells us where the knob is
+        apply(target, KnobScaling.move(now, from: old, to: v), key: "knob\(id.channel).\(id.number)")
+    }
+    func value(_ t: ControlTarget) -> Double? {
+        switch t {
+        case .selected(let a): return track?.value(a)
+        case .track(let id, let a): return project.channel(id)?.value(a)
+        case .macro(let n): guard let i = playedTrack?.instrument, i.macros.indices.contains(n) else { return nil }; return i.params[i.macros[n]].normalized(i.values[i.macros[n]])
+        case .instrument(let id, let n): guard let i = project.tracks.lazy.compactMap(\.instrument).first(where: { $0.id == id }), i.params.indices.contains(n) else { return nil }; return i.params[n].normalized(i.values[n])
+        case .effect(let id, let n): guard let e = project.channels.lazy.flatMap(\.effects).first(where: { $0.id == id }), e.values.indices.contains(n) else { return nil }; return e.kind.params[n].normalized(e.values[n])
+        }
+    }
+    func apply(_ t: ControlTarget, _ v: Double, key: String) {
+        switch t {
+        case .selected(let a): if let id = selectedTrack { move(id, a, v, key: key) }
+        case .track(let id, let a): move(id, a, v, key: key)
+        case .macro(let n): if let p = playedTrack, let i = p.instrument, i.macros.indices.contains(n) { apply(.instrument(i.id, i.macros[n]), v, key: key) }
+        case .instrument(let id, let n): edit("Sound", key: key) { p in for k in p.tracks.indices where p.tracks[k].instrument?.id == id { let q = p.tracks[k].instrument!.params[n]; p.tracks[k].instrument!.values[n] = q.value(v) } }
+        case .effect(let id, let n): edit("Effect", key: key) { p in for c in p.channels.map(\.id) { p.withChannel(c) { t in if let e = t.effects.firstIndex(where: { $0.id == id }) { t.effects[e].values[n] = t.effects[e].kind.params[n].value(v) } } } }
+        }
+    }
+    private func move(_ id: UUID, _ a: AutomationTarget, _ v: Double, key: String) {
+        edit(a.title, key: key) { $0.withChannel(id) { $0.set(a, v) } }
+        if isRecording, live.tick >= 0 { recordedAutomation["\(id)\(a.rawValue)", default: (id, a, [])].2.append(AutomationPoint(tick: live.tick, value: v)) }
+    }
+    func name(_ t: ControlTarget) -> String {
+        switch t {
+        case .selected(let a): return "\(a.title) of the selected track"
+        case .track(let id, let a): return "\(project.channel(id)?.name ?? "Track"): \(a.title.lowercased())"
+        case .macro(let n): return "Sound control \(n + 1)"
+        case .instrument(let id, let n): let i = project.tracks.lazy.compactMap(\.instrument).first { $0.id == id }; return i.map { "\($0.name): \($0.params[n].name)" } ?? "Sound control"
+        case .effect(let id, let n): let e = project.channels.lazy.flatMap(\.effects).first { $0.id == id }; return e.map { "\($0.title): \($0.kind.params[n].name)" } ?? "Effect control"
+        }
+    }
+
+    // MARK: Tracks and sounds
+
+    func addTrack(_ kind: TrackKind) {
+        let i: Instrument? = kind == .drums ? Presets.drums[0].instrument : kind == .instrument ? Presets.synths[0].instrument : nil
+        edit("Add Track") { p in selectedTrack = p.addTrack(kind, name: kind == .instrument ? i?.name : nil, instrument: i, after: selectedTrack) }
+        flush()
+    }
+    func deleteTrack(_ id: UUID) { edit("Delete Track") { $0.tracks.removeAll { $0.id == id } } }
+    /// Gives the selected track a new sound; creates a track when the selected one can't hold it.
+    func choose(_ preset: Instrument) {
+        var i = preset; i.id = UUID()
+        let drums = i.kind == .drums
+        if let t = track, t.playsNotes, (t.kind == .drums) == drums || i.kind == .sampler || i.kind == .audioUnit {
+            edit("Change Sound") { $0.withChannel(t.id) { t in if t.name == t.instrument?.name { t.name = i.name }; t.instrument = i } }
+        } else { edit("Add Track") { p in selectedTrack = p.addTrack(drums ? .drums : .instrument, instrument: i, after: selectedTrack) } }
+        flush()
+    }
+    func download(_ r: RemoteInstrument) {
+        guard downloads[r.id] == nil else { return }
+        downloads[r.id] = 0
+        Task {
+            do {
+                try await library.install(r) { f in Task { @MainActor in if self.downloads[r.id] != nil { self.downloads[r.id] = f } } }
+                installed = library.installed()
+            } catch { notice = Notice(text: "“\(r.name)” couldn’t be downloaded. Check your connection and try again.", isError: true) }
+            downloads[r.id] = nil
+        }
+    }
+    func addSound(_ url: URL) {
+        Task {
+            do { let i = try await library.add(url); installed = library.installed(); choose(instrument(i)) }
+            catch { notice = Notice(text: "“\(url.lastPathComponent)” couldn’t be added. \(error.localizedDescription)", isError: true) }
+        }
+    }
+    func instrument(_ i: InstalledInstrument) -> Instrument {
+        var n = Instrument(.sampler, name: i.name)
+        n.source = i.soundBank.map { .soundBank(library: i.folder, path: $0, program: 0, bank: 0) } ?? .sfz(library: i.folder, path: "")
+        return n
+    }
+
+    // MARK: Clips
+
+    func newClip(on id: UUID, at tick: Int) {
+        guard let t = project.channel(id), t.playsNotes else { return }
+        let bar = project.ticksPerBar, start = tick / bar * bar
+        let c = t.kind == .drums ? Clip(name: "Pattern", start: start, length: bar, content: .pattern(DrumPattern(steps: 16))) : Clip(name: t.name, start: start, length: bar * 4, content: .midi([]))
+        edit("New Clip") { $0.withChannel(id) { $0.clips.append(c) } }
+        selectedTrack = id; selectedClips = [c.id]; open(c.id)
+    }
+    func open(_ clip: UUID) {
+        openClip = clip; selectedNotes = []; panel = .editor
+        if let c = project.clip(clip) { editorSpan.pointsPerTick = min(max(900 / CGFloat(max(c.loopLength ?? c.length, 960)), 0.01), 0.4); editorSpan.scroll = max(0, CGFloat(c.start) * editorSpan.pointsPerTick - 12) }
+    }
+    func quantize() {
+        guard let id = openClip else { return }
+        let only = selectedNotes, g = grid, s = strength, w = noteSwing
+        edit("Quantize") { $0.withClip(id) { c in let base = c.start; c.editNotes { n in for i in n.indices where only.isEmpty || only.contains(n[i].id) { n[i].start = Quantize.apply(n[i].start + base, grid: g, strength: s, swing: w) - base } } } }
+    }
+    func splitAtPlayhead() {
+        let t = live.tick; var ids = selectedClips
+        if ids.isEmpty, let k = track { ids = Set(k.clips.filter { $0.start < t && $0.end > t }.map(\.id)) }
+        edit("Split") { $0.splitClips(ids, at: t) }
+    }
+    func duplicateClips() { edit("Duplicate") { p in selectedClips = p.duplicateClips(selectedClips) } }
+    func deleteClips() { let s = selectedClips; edit("Delete") { $0.deleteClips(s) } }
+    func copyClips() { clipboard = project.tracks.enumerated().flatMap { i, t in t.clips.filter { selectedClips.contains($0.id) }.map { (i, $0) } } }
+    func pasteClips() {
+        guard let first = clipboard.map(\.1.start).min(), let top = clipboard.map(\.0).min() else { return }
+        let base = selectedTrack.flatMap(project.trackIndex) ?? top; var made: Set<UUID> = []
+        edit("Paste") { p in
+            for (i, c) in clipboard {
+                let want = base + i - top
+                guard let k = [want, i].first(where: { p.tracks.indices.contains($0) && p.tracks[$0].accepts(c) }) ?? p.tracks.firstIndex(where: { $0.accepts(c) }) else { continue }
+                let n = c.copy(at: live.tick + c.start - first); p.tracks[k].clips.append(n); made.insert(n.id)
+            }
+        }
+        selectedClips = made
+    }
+
+    func importAudio(_ urls: [URL], track id: UUID? = nil, at tick: Int? = nil) {
+        let start = tick ?? live.tick, folder = file
+        Task {
+            var at = start, target = id.flatMap { i in project.channel(i)?.kind == .audio ? i : nil }
+            for u in urls {
+                let base = u.deletingPathExtension().lastPathComponent
+                do {
+                    try folder.create(); let name = folder.freshAudioName(base), to = folder.audio.appendingPathComponent(name)
+                    let frames = try await Task.detached { try AudioFiles.convert(u, to: to) }.value
+                    let c = Clip(name: base, start: at, length: project.ticks(Int64(frames)), content: .audio(AudioContent(file: name)))
+                    edit("Import Audio") { p in
+                        let t = target ?? p.addTrack(.audio, name: base); target = t
+                        p.withChannel(t) { $0.clips.append(c) }
+                    }
+                    at = c.end; selectedClips = [c.id]; selectedTrack = target
+                } catch { notice = Notice(text: error.localizedDescription, isError: true) }
+            }
+        }
+    }
+    /// Turns an audio clip or file into a playable sampler instrument.
+    func makeSampler(from clip: Clip) {
+        guard case .audio(let a) = clip.content else { return }
+        var i = Instrument(.sampler, name: clip.name); i.source = .file(a.file)
+        edit("Make Instrument") { p in selectedTrack = p.addTrack(.instrument, name: clip.name + " keys", instrument: i, after: selectedTrack) }; flush()
+    }
+    func waveform(_ name: String) -> [Float]? {
+        if let w = waveforms[name] { return w }
+        guard !drawing.contains(name), let s = engine.source(name) else { return nil }
+        drawing.insert(name)
+        Task { let w = await Task.detached { s.peaks() }.value; waveforms[name] = w; soundsRevision += 1 }
+        return nil
+    }
+    func forgetWaveform(_ name: String) { waveforms[name] = nil; drawing.remove(name) }
+
+    // MARK: Devices
+
+    func outputChanged() {
+        guard isPlaying else { return }
+        let recording = isRecording; if recording { stopRecording() } else { engine.stop(); isPlaying = false }
+        notice = Notice(text: recording ? "The sound output changed, so recording stopped. Everything recorded up to then is kept." : "The sound output changed. Press Play to carry on from here.")
+    }
+    private func devicesChanged() {
+        devices = AudioDevices.all()
+        if input.isOpen, let d = input.device, !devices.contains(where: { $0.uid == d.uid }) {
+            if isRecording { stopRecording(); notice = Notice(text: "“\(d.name)” was disconnected. Everything recorded up to then is kept.", isError: true) }
+            input.close()
+        }
+    }
+    func openInput() async -> Bool {
+        guard await AudioInput.permission() else {
+            notice = Notice(text: "Faderwood needs microphone access to record.", isError: true, action: "Open System Settings") {
+                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!) }
+            return false
+        }
+        do {
+            let l = preferences.inputLeft
+            try input.open(uid: preferences.inputUID, left: l, right: preferences.inputStereo ? l + 1 : nil); return true
+        } catch { notice = Notice(text: error.localizedDescription, isError: true); return false }
+    }
+    func reopenInput() { if input.isOpen { Task { _ = await openInput() } } }
+    func setMonitoring(_ id: UUID, _ on: Bool) {
+        edit("Input Monitoring") { $0.withChannel(id) { $0.monitoring = on } }
+        if on, !input.isOpen { Task { if !(await openInput()) { edit("Input Monitoring") { $0.withChannel(id) { $0.monitoring = false } } } } }
+    }
+    func setArmed(_ id: UUID, _ on: Bool) {
+        edit("Record Enable") { $0.withChannel(id) { $0.armed = on } }
+        if on, project.channel(id)?.kind == .audio, !input.isOpen { Task { _ = await openInput() } }
+    }
+
+    // MARK: Files
+
+    static func starter() -> Project {
+        var p = Project()
+        p.addTrack(.drums, name: "Drums", instrument: Presets.drums[0].instrument)
+        p.addTrack(.instrument, name: "Piano", instrument: Presets.system.first?.instrument ?? Presets.synths[0].instrument)
+        p.addTrack(.audio, name: "Audio")
+        return p
+    }
+    private func adopt(_ f: ProjectFile, _ p: Project, untitled: Bool, dirty: Bool) {
+        if isPlaying { stop() }
+        engine.open(audioFolder: f.audio); file = f; isUntitled = untitled; waveforms = [:]; drawing = []
+        history = History(); project = p; isDirty = dirty; openClip = nil; selectedClips = []; automationShown = [:]
+        selectedTrack = p.tracks.first { $0.kind == .instrument }?.id ?? p.tracks.first?.id
+        live.tick = 0; engine.seek(0); timeline.scroll = 0; flush()
+        if !untitled { preferences.lastProject = f.url.path; NSDocumentController.shared.noteNewRecentDocumentURL(f.url) } else { preferences.lastProject = nil }
+        if !engine.missingFiles.isEmpty { notice = Notice(text: "Some audio files are missing: \(engine.missingFiles.sorted().joined(separator: ", ")). Those clips stay silent until you locate them.", isError: true) }
+        recoverTakes()
+    }
+    func newProject() {
+        guard confirmLeaving() else { return }
+        let f = ProjectFile(root.appendingPathComponent("Untitled/\(UUID().uuidString)/Untitled.faderwood"))
+        try? f.create(); adopt(f, Self.starter(), untitled: true, dirty: false)
+    }
+    /// At launch: carry on with unsaved work, else the last project, else start fresh.
+    func restore() {
+        let dir = root.appendingPathComponent("Untitled")
+        let left = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []).map { ProjectFile($0.appendingPathComponent("Untitled.faderwood")) }
+        for f in left { if let r = try? f.load(), r.recovered { adopt(f, r.project, untitled: true, dirty: true); return } }
+        if let last = preferences.lastProject, FileManager.default.fileExists(atPath: last), openProject(URL(fileURLWithPath: last)) { return }
+        newProject()
+    }
+    @discardableResult func openProject(_ url: URL) -> Bool {
+        guard confirmLeaving() else { return false }
+        do {
+            let f = ProjectFile(url), r = try f.load(); adopt(f, r.project, untitled: false, dirty: r.recovered)
+            if r.recovered { notice = Notice(text: "Restored changes that weren’t saved last time.") }
+            return true
+        } catch { notice = Notice(text: error.localizedDescription, isError: true); return false }
+    }
+    private func recoverTakes() {
+        for u in file.interruptedTakes() {
+            let name = file.freshAudioName("Recovered take"), to = file.audio.appendingPathComponent(name)
+            guard let n = try? AudioFiles.convert(u, to: to) else { continue }
+            try? FileManager.default.removeItem(at: u)
+            edit("Recover Take") { p in let t = p.addTrack(.audio, name: "Recovered take"), length = p.ticks(Int64(n)); p.withChannel(t) { $0.clips = [Clip(name: "Recovered take", start: 0, length: length, content: .audio(AudioContent(file: name)))] } }
+            notice = Notice(text: "Faderwood closed during a recording. The take is on a new track.")
+        }
+    }
+    private func withPlugIns() -> Project { var p = project; engine.capturePlugInState(&p); return p }
+    private func writeAutosave() { guard isDirty else { return }; do { try file.autosave(withPlugIns()) } catch { notice = Notice(text: "Faderwood can’t autosave: \(error.localizedDescription)", isError: true) } }
+
+    @discardableResult func save() -> Bool {
+        if isUntitled { return saveAs() }
+        do { project = withPlugIns(); try file.save(project); autosave?.cancel(); isDirty = false; return true }
+        catch { notice = Notice(text: "The project couldn’t be saved. \(error.localizedDescription)", isError: true); return false }
+    }
+    @discardableResult func saveAs() -> Bool {
+        let panel = NSSavePanel(); panel.title = "Save Project"; panel.nameFieldStringValue = isUntitled ? "My Song" : file.name + " copy"; panel.allowedContentTypes = [.faderwood]
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
+        return save(to: url)
+    }
+    func save(to url: URL) -> Bool {
+        if url.standardizedFileURL == file.url.standardizedFileURL { return save() }
+        do {
+            let p = withPlugIns(), old = file, wasUntitled = isUntitled
+            try old.create()
+            // Build the copy beside the target first, so a failure never costs the file being replaced.
+            let part = url.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).faderwood")
+            defer { try? FileManager.default.removeItem(at: part) }
+            try FileManager.default.copyItem(at: old.url, to: part); try ProjectFile(part).save(p)
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.trashItem(at: url, resultingItemURL: nil) }   // the save panel already asked
+            try FileManager.default.moveItem(at: part, to: url)
+            let f = ProjectFile(url); autosave?.cancel()
+            file = f; isUntitled = false; project = p; isDirty = false; engine.open(audioFolder: f.audio); flush()
+            preferences.lastProject = url.path; NSDocumentController.shared.noteNewRecentDocumentURL(url)
+            if wasUntitled { try? FileManager.default.removeItem(at: old.url.deletingLastPathComponent()) } else { old.discardAutosave() }
+            return true
+        } catch { notice = Notice(text: "The project couldn’t be saved. \(error.localizedDescription)", isError: true); return false }
+    }
+    func confirmLeaving() -> Bool {
+        if isRecording { stopRecording() }
+        guard !isSaving else { notice = Notice(text: "Faderwood is still processing a recording. Try again in a moment."); return false }
+        guard isDirty else { return true }
+        let a = NSAlert(); a.messageText = "Save changes to “\(isUntitled ? "Untitled" : file.name)”?"; a.informativeText = "Unsaved changes will be lost."
+        a.addButton(withTitle: "Save"); a.addButton(withTitle: "Cancel"); a.addButton(withTitle: "Don’t Save")
+        switch a.runModal() {
+        case .alertFirstButtonReturn: return save()
+        case .alertThirdButtonReturn: autosave?.cancel(); file.discardAutosave(); isDirty = false; return true
+        default: return false
+        }
+    }
+    func locate(_ name: String) {
+        let o = NSOpenPanel(); o.message = "Locate “\(name)”"; o.allowedContentTypes = [.audio]
+        guard o.runModal() == .OK, let u = o.url else { return }
+        do { try AudioFiles.convert(u, to: file.audio.appendingPathComponent(name)); engine.forget(file: name); forgetWaveform(name); flush(); soundsRevision += 1 }
+        catch { notice = Notice(text: error.localizedDescription, isError: true) }
+    }
+    func export(_ format: AudioEngine.ExportFormat, cycleOnly: Bool, stems: Bool, to url: URL) {
+        stop(); if isPlaying { stop() }
+        let from = cycleOnly ? project.cycle.start : 0, to = cycleOnly ? project.cycle.end : project.contentEnd, p = project
+        exportProgress = 0
+        Task {
+            do {
+                let jobs: [(UUID?, URL)] = stems ? p.tracks.enumerated().map { ($1.id, url.appendingPathComponent(String(format: "%02d ", $0 + 1) + $1.name.replacingOccurrences(of: "/", with: "-") + "." + format.fileExtension)) } : [(nil, url)]
+                if stems { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+                for (k, j) in jobs.enumerated() { try await engine.export(p, from: from, to: to, format: format, url: j.1, only: j.0) { f in Task { @MainActor in if self.exportProgress != nil { self.exportProgress = (Double(k) + f) / Double(jobs.count) } } } }
+                notice = Notice(text: "Exported “\(url.lastPathComponent)”.", action: "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            } catch { notice = Notice(text: "Export failed. \(error.localizedDescription)", isError: true) }
+            exportProgress = nil; showExport = false
+        }
+    }
+}
+
+import UniformTypeIdentifiers
+extension UTType {
+    static let faderwood = UTType(exportedAs: "org.faderwood.project", conformingTo: .package)
+    static let earlier = UTType(importedAs: "org.overdub.project", conformingTo: .package)     // projects from before the app was renamed
+}
+
+/// The app was first called Overdub. Its settings and unsaved work are copied once; the originals stay where they are.
+enum EarlierName {
+    static func bringOver(from old: URL, to new: URL, settings: Data?, store: UserDefaults) {
+        if store.data(forKey: "preferences") == nil, let settings { store.set(settings, forKey: "preferences") }
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: old.path), !fm.fileExists(atPath: new.path) else { return }
+        let part = new.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString)")
+        do {
+            try fm.copyItem(at: old, to: part)
+            let untitled = part.appendingPathComponent("Untitled")
+            for d in (try? fm.contentsOfDirectory(at: untitled, includingPropertiesForKeys: nil)) ?? [] {
+                let p = d.appendingPathComponent("Untitled.overdub")
+                if fm.fileExists(atPath: p.path) { try fm.moveItem(at: p, to: d.appendingPathComponent("Untitled.faderwood")) }
+            }
+            try fm.moveItem(at: part, to: new)
+        } catch { try? fm.removeItem(at: part) }
+    }
+}

@@ -1,0 +1,61 @@
+import AVFoundation
+import FaderwoodCore
+import FaderwoodDSP
+
+/// A live instrument or effect. Released only once the engine has stopped using it, because snapshots retain it.
+public final class RuntimeNode {
+    let node: OpaquePointer
+    public let unit: AUAudioUnit?
+    private let keep: AnyObject?
+    var zones: ZoneSet? { didSet { if let oldValue { retired.append(oldValue) } } }
+    private var retired: [ZoneSet] = []     // voices may still be sounding from these
+    init(_ node: OpaquePointer, unit: AUAudioUnit? = nil, keep: AnyObject? = nil) { self.node = node; self.unit = unit; self.keep = keep }
+    deinit { ov_node_destroy(node) }
+
+    var state: Data? {
+        guard let s = unit?.fullState else { return nil }
+        return try? PropertyListSerialization.data(fromPropertyList: s, format: .binary, options: 0)
+    }
+}
+
+public enum PlugIns {
+    public static func available(instruments: Bool) -> [AudioUnitRef] {
+        let types = instruments ? [kAudioUnitType_MusicDevice] : [kAudioUnitType_Effect, kAudioUnitType_MusicEffect]
+        return types.flatMap { t in
+            AVAudioUnitComponentManager.shared().components(matching: AudioComponentDescription(componentType: t, componentSubType: 0, componentManufacturer: 0, componentFlags: 0, componentFlagsMask: 0))
+        }.map { c in
+            let d = c.audioComponentDescription
+            return AudioUnitRef(type: d.componentType, subtype: d.componentSubType, manufacturer: d.componentManufacturer, name: "\(c.manufacturerName): \(c.name)")
+        }.sorted { $0.name < $1.name }
+    }
+
+    static func prepare(_ unit: AUAudioUnit, state: Data?) throws {
+        let f = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
+        unit.maximumFramesToRender = 512
+        if unit.inputBusses.count > 0 { try unit.inputBusses[0].setFormat(f); unit.inputBusses[0].isEnabled = true }
+        guard unit.outputBusses.count > 0 else { throw AudioError.plugIn("It has no audio output.") }
+        try unit.outputBusses[0].setFormat(f)
+        if let state, let p = try? PropertyListSerialization.propertyList(from: state, format: nil) as? [String: Any] { unit.fullState = p }
+        try unit.allocateRenderResources()
+    }
+    @MainActor static func load(_ ref: AudioUnitRef, state: Data?) async throws -> RuntimeNode {
+        let d = AudioComponentDescription(componentType: ref.type, componentSubType: ref.subtype, componentManufacturer: ref.manufacturer, componentFlags: 0, componentFlagsMask: 0)
+        guard AudioComponentFindNext(nil, withUnsafePointer(to: d) { $0 }) != nil else { throw AudioError.plugIn("“\(ref.name)” isn’t installed on this Mac. Its settings are kept.") }
+        do {
+            let unit = try await AUAudioUnit.instantiate(with: d, options: [])
+            try prepare(unit, state: state)
+            return RuntimeNode(ov_node_create_audio_unit(unit), unit: unit)
+        } catch { throw AudioError.plugIn("“\(ref.name)” couldn’t be opened. \(error.localizedDescription)") }
+    }
+    /// Plays one program from a SoundFont or DLS bank through Apple's sampler.
+    @MainActor static func soundBank(_ url: URL, program: Int, bank: Int) throws -> RuntimeNode {
+        let s = AVAudioUnitSampler()
+        do {
+            try s.loadSoundBankInstrument(at: url, program: UInt8(program), bankMSB: UInt8(bank == 128 ? kAUSampler_DefaultPercussionBankMSB : kAUSampler_DefaultMelodicBankMSB), bankLSB: 0)
+            try prepare(s.auAudioUnit, state: nil)
+            // Preparing changes the format, which can clear the loaded sound.
+            try s.loadSoundBankInstrument(at: url, program: UInt8(program), bankMSB: UInt8(bank == 128 ? kAUSampler_DefaultPercussionBankMSB : kAUSampler_DefaultMelodicBankMSB), bankLSB: 0)
+        } catch { throw AudioError.plugIn("The sound “\(url.lastPathComponent)” couldn’t be opened.") }
+        return RuntimeNode(ov_node_create_audio_unit(s.auAudioUnit), unit: s.auAudioUnit, keep: s)
+    }
+}

@@ -1,0 +1,331 @@
+import AppKit
+import Combine
+import FaderwoodCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor func gridStep(_ s: TimelineView_State, _ p: Project) -> (line: Int, label: Int) {
+    let bar = CGFloat(p.ticksPerBar) * s.pointsPerTick
+    var every = 1; while bar * CGFloat(every) < 56 { every *= 2 }
+    let beat = CGFloat(p.ticksPerBeat) * s.pointsPerTick
+    let line = beat > 90 ? p.ticksPerBeat / 4 : beat > 14 ? p.ticksPerBeat : p.ticksPerBar * max(1, every / 4)
+    return (line, p.ticksPerBar * every)
+}
+extension NSView {
+    func menu(_ items: [(String, Bool, () -> Void)?]) -> NSMenu {
+        let m = NSMenu(); m.autoenablesItems = false
+        for i in items {
+            guard let (t, on, f) = i else { m.addItem(.separator()); continue }
+            let item = NSMenuItem(title: t, action: #selector(ClosureTarget.run), keyEquivalent: ""), c = ClosureTarget(f)
+            item.target = c; item.representedObject = c; item.isEnabled = on; m.addItem(item)
+        }
+        return m
+    }
+}
+final class ClosureTarget: NSObject { let f: () -> Void; init(_ f: @escaping () -> Void) { self.f = f }; @objc func run() { f() } }
+
+/// Common base: keeps a drawing view and its playhead in step with the studio.
+class StudioView: NSView {
+    let studio: Studio, span: TimelineView_State
+    private var links: Set<AnyCancellable> = []
+    let head = CALayer()
+    init(_ s: Studio, span: TimelineView_State? = nil) {
+        studio = s; self.span = span ?? s.timeline; super.init(frame: .zero); wantsLayer = true; clipsToBounds_()
+        head.backgroundColor = Theme.playhead.cgColor; head.zPosition = 10; layer?.addSublayer(head)
+        s.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in self?.needsDisplay = true }.store(in: &links)
+        self.span.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in self?.needsDisplay = true; self?.moveHead() }.store(in: &links)
+        s.live.frame.sink { [weak self] _ in self?.moveHead(); if s.isRecording { self?.needsDisplay = true } }.store(in: &links)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    private func clipsToBounds_() { layer?.masksToBounds = true }
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+    override func layout() { super.layout(); moveHead() }
+    var headX: CGFloat { span.x(studio.live.tick) }
+    func moveHead() {
+        let x = headX
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        head.frame = CGRect(x: x.rounded(), y: 0, width: 1, height: bounds.height); head.isHidden = x < 0 || x > bounds.width; CATransaction.commit()
+    }
+    func point(_ e: NSEvent) -> CGPoint { convert(e.locationInWindow, from: nil) }
+    func snapped(_ t: Int, _ e: NSEvent?) -> Int {
+        let s = e?.modifierFlags.contains(.control) == true ? 0 : studio.snap      // Control turns snapping off for one drag
+        return s > 0 ? Int((Double(t) / Double(s)).rounded()) * s : t
+    }
+    func label(_ s: String, _ r: NSRect, _ c: NSColor, _ f: NSFont = Theme.nsCaption) {
+        let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail
+        (s as NSString).draw(in: r, withAttributes: [.font: f, .foregroundColor: c, .paragraphStyle: p])
+    }
+    override func scrollWheel(with e: NSEvent) {
+        let t = span, scale: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 12
+        if e.modifierFlags.contains(.command) { t.zoom(exp(e.scrollingDeltaY * 0.01 * scale), at: point(e).x); return }
+        let dx = e.modifierFlags.contains(.shift) && e.scrollingDeltaX == 0 ? e.scrollingDeltaY : e.scrollingDeltaX
+        if abs(dx) > abs(e.scrollingDeltaY) || e.modifierFlags.contains(.shift) { t.scroll = max(0, t.scroll - dx * scale) } else { nextResponder?.scrollWheel(with: e) }
+    }
+    override func magnify(with e: NSEvent) { span.zoom(1 + e.magnification, at: point(e).x) }
+}
+
+final class RulerView: StudioView {
+    private var drag: (kind: Int, tick: Int, cycle: Cycle)?
+    private let band: CGFloat = 13
+    override func draw(_ d: NSRect) {
+        let p = studio.project, t = studio.timeline, (line, every) = gridStep(t, p)
+        Theme.panel.setFill(); bounds.fill()
+        let a = t.x(p.cycle.start), b = t.x(p.cycle.end), r = NSRect(x: a, y: 1, width: max(b - a, 2), height: band - 2)
+        (p.cycle.on ? Theme.cycle : Theme.control).setFill(); NSBezierPath(roundedRect: r, xRadius: 3, yRadius: 3).fill()
+        var k = t.tick(0) / line * line
+        while t.x(k) < bounds.width {
+            let x = t.x(k).rounded(), major = k % every == 0
+            Theme.barLine.setFill(); NSRect(x: x, y: major ? band + 4 : bounds.height - 6, width: 1, height: bounds.height).fill()
+            if major { label("\(k / p.ticksPerBar + 1)", NSRect(x: x + 4, y: band + 4, width: 60, height: 14), Theme.secondary, Theme.nsValue) }
+            k += line
+        }
+        Theme.line.setFill(); NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
+    }
+    override func mouseDown(with e: NSEvent) {
+        let q = point(e), t = studio.timeline, c = studio.project.cycle
+        if q.y < band, !studio.isRecording {
+            let a = t.x(c.start), b = t.x(c.end)
+            drag = (abs(q.x - a) < 6 ? 1 : abs(q.x - b) < 6 ? 2 : q.x > a && q.x < b ? 3 : 4, t.tick(q.x), c)
+        } else { drag = (0, 0, c); studio.seek(snapped(t.tick(q.x), e)) }
+    }
+    override func mouseDragged(with e: NSEvent) {
+        guard let g = drag else { return }
+        let now = studio.timeline.tick(point(e).x)
+        if g.kind == 0 { studio.seek(snapped(now, e)); return }
+        studio.edit("Cycle Range", key: "cycle") { p in
+            switch g.kind {
+            case 1: p.cycle.start = min(self.snapped(now, e), g.cycle.end - 240)
+            case 2: p.cycle.end = max(self.snapped(now, e), g.cycle.start + 240)
+            case 3: let d = max(self.snapped(now - g.tick, e), -g.cycle.start); p.cycle.start = g.cycle.start + d; p.cycle.end = g.cycle.end + d
+            default: let a = self.snapped(g.tick, e), b = self.snapped(now, e); if abs(a - b) >= 240 { p.cycle = Cycle(on: true, start: min(a, b), end: max(a, b)) }
+            }
+        }
+    }
+    override func mouseUp(with e: NSEvent) {
+        if let g = drag, g.kind == 3, studio.project.cycle == g.cycle { studio.edit("Cycle") { $0.cycle.on.toggle() } }
+        drag = nil; studio.endEdit()
+    }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityLabel() -> String? { "Ruler. Click to move the playhead; drag the top strip to set the cycle range." }
+}
+
+final class TracksView: StudioView {
+    enum Grip { case body, left, right, loop }
+    private enum Drag { case none, clips(start: CGPoint, before: Project, row: Int, copied: Bool), trim(UUID, Grip), select(CGPoint, Set<UUID>), point(UUID, AutomationTarget, UUID) }
+    private var drag = Drag.none, band: NSRect?, dropRow: Int?
+
+    init(_ s: Studio) { super.init(s); registerForDraggedTypes([.fileURL]) }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if let w = window { Keys.window = w; w.initialFirstResponder = self; DispatchQueue.main.async { w.makeFirstResponder(self) } } }   // not the tempo field, which would swallow shortcuts
+
+    /// Track rows: automation, when shown, sits below its track.
+    static func height(_ s: Studio, _ t: Track) -> CGFloat { Theme.rowHeight + (s.automationShown[t.id] != nil ? Theme.laneHeight : 0) }
+    private func rows() -> [(Track, CGFloat)] { var y: CGFloat = 0; return studio.project.tracks.map { t in defer { y += Self.height(studio, t) }; return (t, y) } }
+    private func rect(_ c: Clip, _ y: CGFloat) -> NSRect { let t = studio.timeline; return NSRect(x: t.x(c.start), y: y + 2, width: max(CGFloat(c.length) * t.pointsPerTick - 1, 3), height: Theme.rowHeight - 4) }
+    private func hit(_ q: CGPoint) -> (Track, Clip, Grip)? {
+        for (t, y) in rows() where q.y >= y && q.y < y + Theme.rowHeight {
+            for c in t.clips.reversed() {
+                let r = rect(c, y); guard r.insetBy(dx: -2, dy: 0).contains(q) else { continue }
+                let edge = min(7, r.width / 4)
+                let grip: Grip = q.x < r.minX + edge ? .left : q.x > r.maxX - edge ? (q.y < r.midY && r.width > 20 ? .loop : .right) : .body
+                return (t, c, grip)
+            }
+        }
+        return nil
+    }
+    private func row(_ y: CGFloat) -> Int? { rows().firstIndex { y >= $0.1 && y < $0.1 + Self.height(studio, $0.0) } }
+
+    // MARK: Drawing
+
+    override func draw(_ dirty: NSRect) {
+        let p = studio.project, t = studio.timeline, (line, _) = gridStep(t, p)
+        Theme.well.setFill(); bounds.fill()
+        for (k, y) in rows() where k.id == studio.selectedTrack { Theme.window.setFill(); NSRect(x: 0, y: y, width: bounds.width, height: Self.height(studio, k)).fill() }
+        var k = t.tick(0) / line * line
+        while t.x(k) < bounds.width { (k % p.ticksPerBar == 0 ? Theme.barLine : Theme.hairline).setFill(); NSRect(x: t.x(k).rounded(), y: 0, width: 1, height: bounds.height).fill(); k += line }
+        for (i, (tr, y)) in rows().enumerated() {
+            Theme.line.setFill(); NSRect(x: 0, y: y + Self.height(studio, tr) - 1, width: bounds.width, height: 1).fill()
+            let dim = !p.isAudible(tr)
+            for c in tr.clips { let r = rect(c, y); if r.maxX > 0 && r.minX < bounds.width { draw(c, r, Theme.track(tr.color), dim: dim || c.muted) } }
+            if studio.isRecording, studio.takeTracks.contains(tr.id) { drawTake(y) }
+            if let a = studio.automationShown[tr.id] { drawAutomation(tr, a, y + Theme.rowHeight) }
+            if dropRow == i { Theme.accent.withAlphaComponent(0.15).setFill(); NSRect(x: 0, y: y, width: bounds.width, height: Theme.rowHeight).fill() }
+        }
+        if let b = band { Theme.accent.withAlphaComponent(0.15).setFill(); b.fill(); Theme.accent.setStroke(); NSBezierPath(rect: b).stroke() }
+    }
+    private func draw(_ c: Clip, _ r: NSRect, _ color: NSColor, dim: Bool) {
+        let g = NSGraphicsContext.current!.cgContext, on = studio.selectedClips.contains(c.id), t = studio.timeline
+        g.saveGState(); defer { g.restoreGState() }
+        if dim { g.setAlpha(0.4) }
+        let shape = NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4)
+        (color.blended(withFraction: 0.45, of: .black) ?? color).setFill(); shape.fill()
+        shape.addClip()
+        let bar = NSRect(x: r.minX, y: r.minY, width: r.width, height: 15)
+        (on ? color.blended(withFraction: 0.35, of: .white) ?? color : color).setFill(); bar.fill()
+        let inner = NSRect(x: r.minX, y: r.minY + 17, width: r.width, height: r.height - 19)
+        let ink = color.blended(withFraction: 0.65, of: .white) ?? .white
+        switch c.content {
+        case .audio(let a):
+            if studio.engine.missingFiles.contains(a.file) { label("File missing. Right-click to locate it.", inner.insetBy(dx: 6, dy: 10), Theme.text) }
+            else if let w = studio.waveform(a.file) { drawWave(w, a, c, inner, ink) }
+        case .midi, .pattern:
+            let notes = c.soundingNotes; guard let lo = notes.map(\.pitch).min(), let hi = notes.map(\.pitch).max() else { break }
+            let span = CGFloat(max(hi - lo, 11) + 1), h = max(inner.height / span, 2); ink.setFill()
+            for n in notes {
+                let x = r.minX + CGFloat(n.start) * t.pointsPerTick; if x > bounds.width { break }
+                NSRect(x: x, y: inner.maxY - (CGFloat(n.pitch - lo) + 1) * inner.height / span, width: max(CGFloat(n.length) * t.pointsPerTick - 0.5, 1.5), height: h).fill()
+            }
+        }
+        for pass in c.passes where pass > 0 { Theme.well.setFill(); let x = r.minX + CGFloat(pass) * t.pointsPerTick; NSRect(x: x, y: r.minY, width: 1, height: r.height).fill() }
+        let name = (c.loopLength != nil && !c.isPattern ? "↻ " : "") + (c.muted ? "Muted: " : "") + c.name
+        let left = max(r.minX, 0); label(name, NSRect(x: left + 5, y: r.minY + 1, width: max(r.maxX - left - 8, 0), height: 14), Theme.well, Theme.nsStrong)
+        if on { Theme.text.setStroke(); let o = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4); o.lineWidth = 1; o.stroke() }
+    }
+    private func drawWave(_ w: [Float], _ a: AudioContent, _ c: Clip, _ r: NSRect, _ ink: NSColor) {
+        let per = studio.project.samplesPerTick / Double(studio.timeline.pointsPerTick), gain = Float(pow(10, a.gain / 20)), path = NSBezierPath(), mid = r.midY
+        let loop = c.loopLength.map { Double($0) * studio.project.samplesPerTick }, phase = Double(c.loopPhase) * studio.project.samplesPerTick, whole = Double(c.length) * studio.project.samplesPerTick
+        for x in stride(from: max(r.minX, 0).rounded(), to: min(r.maxX, bounds.width), by: 1) {
+            let at = Double(x - r.minX) * per; var f = at + phase; if let loop { f = f.truncatingRemainder(dividingBy: loop) }
+            let i = Int((f + Double(a.offset)) / 256), j = max(i + 1, Int((f + per + Double(a.offset)) / 256)); guard i >= 0, i < w.count else { continue }
+            var v = (w[i..<min(j, w.count)].max() ?? 0) * gain
+            if a.fadeIn > 0 { v *= Float(min(at / (a.fadeIn * sampleRate), 1)) }
+            if a.fadeOut > 0 { v *= Float(min((whole - at) / (a.fadeOut * sampleRate), 1)) }
+            let h = max(CGFloat(min(v, 1)) * r.height / 2, 0.5); path.move(to: NSPoint(x: x + 0.5, y: mid - h)); path.line(to: NSPoint(x: x + 0.5, y: mid + h))
+        }
+        ink.setStroke(); path.lineWidth = 1; path.stroke()
+    }
+    private func drawTake(_ y: CGFloat) {
+        let t = studio.timeline, c = studio.project.cycle, now = studio.live.tick
+        let from = c.on && now < studio.recordStart ? c.start : studio.recordStart; guard now > from else { return }
+        let r = NSRect(x: t.x(from), y: y + 2, width: t.x(now) - t.x(from), height: Theme.rowHeight - 4)
+        Theme.record.withAlphaComponent(0.35).setFill(); NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4).fill()
+        label("Recording", NSRect(x: max(r.minX, 0) + 5, y: r.minY + 1, width: max(r.width - 8, 0), height: 14), Theme.text, Theme.nsStrong)
+    }
+    private func laneY(_ v: Double, _ top: CGFloat) -> CGFloat { top + 6 + CGFloat(1 - v) * (Theme.laneHeight - 13) }
+    private func drawAutomation(_ tr: Track, _ a: AutomationTarget, _ top: CGFloat) {
+        let pts = tr.automation[a.rawValue] ?? [], color = Theme.track(tr.color), t = studio.timeline, path = NSBezierPath()
+        Theme.panel.withAlphaComponent(0.5).setFill(); NSRect(x: 0, y: top, width: bounds.width, height: Theme.laneHeight - 1).fill()
+        path.move(to: NSPoint(x: -5, y: laneY(pts.first?.value ?? tr.value(a), top)))
+        for p in pts { path.line(to: NSPoint(x: t.x(p.tick), y: laneY(p.value, top))) }
+        path.line(to: NSPoint(x: bounds.width + 5, y: laneY(pts.last?.value ?? tr.value(a), top)))
+        (pts.isEmpty ? Theme.faint : color).setStroke(); path.lineWidth = 1.5; path.stroke()
+        for p in pts { color.setFill(); NSBezierPath(ovalIn: NSRect(x: t.x(p.tick) - 3.5, y: laneY(p.value, top) - 3.5, width: 7, height: 7)).fill() }
+        if pts.isEmpty { label("Click to add a point", NSRect(x: 8, y: top + Theme.laneHeight - 18, width: 200, height: 14), Theme.faint) }
+    }
+
+    // MARK: Mouse
+
+    override func mouseDown(with e: NSEvent) {
+        window?.makeFirstResponder(self)
+        let q = point(e); guard let i = row(q.y) else { studio.selectedClips = []; drag = .select(q, []); return }
+        let (tr, y) = rows()[i]; studio.selectedTrack = tr.id
+        if q.y >= y + Theme.rowHeight, let a = studio.automationShown[tr.id] { pressLane(tr, a, y + Theme.rowHeight, q, e); return }
+        if let (_, c, grip) = hit(q) {
+            if e.clickCount == 2 { studio.open(c.id); return }
+            if e.modifierFlags.contains(.shift) { studio.selectedClips.formSymmetricDifference([c.id]) } else if !studio.selectedClips.contains(c.id) { studio.selectedClips = [c.id] }
+            if studio.openClip != nil, studio.selectedClips.count == 1 { studio.openClip = c.id }
+            drag = grip == .body ? .clips(start: q, before: studio.project, row: i, copied: false) : .trim(c.id, grip)
+        } else {
+            if e.clickCount == 2 { studio.newClip(on: tr.id, at: studio.timeline.tick(q.x)); return }
+            if !e.modifierFlags.contains(.shift) { studio.selectedClips = [] }
+            drag = .select(q, studio.selectedClips)
+        }
+    }
+    private func pressLane(_ tr: Track, _ a: AutomationTarget, _ top: CGFloat, _ q: CGPoint, _ e: NSEvent) {
+        let t = studio.timeline
+        if let p = (tr.automation[a.rawValue] ?? []).first(where: { hypot(t.x($0.tick) - q.x, laneY($0.value, top) - q.y) < 8 }) {
+            if e.clickCount == 2 || e.modifierFlags.contains(.option) { studio.edit("Delete Automation Point") { $0.setAutomation(tr.id, a) { $0.removeAll { $0.id == p.id } } }; drag = .none } else { drag = .point(tr.id, a, p.id) }
+        } else {
+            let p = AutomationPoint(tick: snapped(t.tick(q.x), e), value: laneValue(q.y, top))
+            studio.edit("Add Automation Point", key: "auto\(p.id)") { $0.setAutomation(tr.id, a) { $0.append(p) } }; drag = .point(tr.id, a, p.id)
+        }
+    }
+    private func laneValue(_ y: CGFloat, _ top: CGFloat) -> Double { Double(1 - min(max((y - top - 6) / (Theme.laneHeight - 13), 0), 1)) }
+    override func mouseDragged(with e: NSEvent) {
+        let q = point(e), t = studio.timeline; autoscroll_(q)
+        switch drag {
+        case .clips(let s, var before, let r, var copied):
+            guard copied || hypot(q.x - s.x, q.y - s.y) > 3 else { return }
+            if e.modifierFlags.contains(.option), !copied {
+                studio.edit("Copy", key: "clipdrag") { p in for k in p.tracks.indices { for c in p.tracks[k].clips where self.studio.selectedClips.contains(c.id) { p.tracks[k].clips.insert(c.copy(at: c.start), at: 0) } } }
+                before = studio.project; copied = true; drag = .clips(start: s, before: before, row: r, copied: true)
+            }
+            let ids = studio.selectedClips, first = before.tracks.flatMap(\.clips).filter { ids.contains($0.id) }.map(\.start).min() ?? 0
+            let raw = Int((q.x - s.x) / t.pointsPerTick), d = snapped(first + raw, e) - first, rowNow = row(max(q.y, 0)) ?? r
+            studio.edit("Move", key: "clipdrag") { p in p = before; p.moveClips(ids, by: d, trackDelta: rowNow - r) }
+        case .trim(let id, let g):
+            let at = snapped(t.tick(q.x), e)
+            studio.edit(g == .loop ? "Loop" : "Trim", key: "trim") { p in
+                switch g {
+                case .left: p.trimClip(id, start: at)
+                case .right: p.trimClip(id, end: at, audioFrames: self.frames(id))
+                case .loop: p.loopClip(id, to: at)
+                case .body: break
+                }
+            }
+        case .select(let s, let had):
+            let b = NSRect(x: min(s.x, q.x), y: min(s.y, q.y), width: abs(q.x - s.x), height: abs(q.y - s.y)); band = b
+            studio.selectedClips = had.union(rows().flatMap { tr, y in tr.clips.filter { rect($0, y).intersects(b) }.map(\.id) }); needsDisplay = true
+        case .point(let id, let a, let pid):
+            guard let (_, y) = rows().first(where: { $0.0.id == id }) else { return }
+            studio.edit("Move Automation Point", key: "auto\(pid)") { $0.setAutomation(id, a) { pts in if let i = pts.firstIndex(where: { $0.id == pid }) { pts[i].tick = self.snapped(t.tick(q.x), e); pts[i].value = self.laneValue(q.y, y + Theme.rowHeight) } } }
+        case .none: break
+        }
+    }
+    private func frames(_ id: UUID) -> Int? { if case .audio(let a)? = studio.project.clip(id)?.content { return studio.engine.source(a.file)?.frames }; return nil }
+    private func autoscroll_(_ q: CGPoint) { let t = studio.timeline; if q.x > bounds.width - 12 { t.scroll += 12 } else if q.x < 12, t.scroll > 0 { t.scroll = max(0, t.scroll - 12) } }
+    override func mouseUp(with e: NSEvent) { drag = .none; band = nil; needsDisplay = true; studio.endEdit() }
+
+    override func menu(for e: NSEvent) -> NSMenu? {
+        let q = point(e), s = studio
+        guard let (_, c, _) = hit(q) else {
+            guard let i = row(q.y) else { return nil }; let tr = rows()[i].0, at = s.timeline.tick(q.x)
+            return menu([("New Clip", tr.playsNotes, { s.newClip(on: tr.id, at: at) }), ("Paste at Playhead", !s.clipboard.isEmpty, { s.pasteClips() }), ("Import Audio…", tr.kind == .audio, { Commands.importAudio(s, at: self.snapped(at, nil), track: tr.id) })])
+        }
+        if !s.selectedClips.contains(c.id) { s.selectedClips = [c.id] }
+        let inside = s.live.tick > c.start && s.live.tick < c.end
+        var items: [(String, Bool, () -> Void)?] = [
+            ("Open in Editor", true, { s.open(c.id) }), ("Rename…", true, { Commands.rename(s, c) }), nil,
+            ("Split at Playhead", inside, { s.splitAtPlayhead() }), ("Duplicate", true, { s.duplicateClips() }),
+            (c.loopLength == nil ? "Loop to 4×" : "Stop Looping", !c.isPattern, { s.edit("Loop") { if c.loopLength == nil { $0.loopClip(c.id, to: c.start + c.length * 4) } else { $0.unloopClip(c.id) } } }),
+            (c.muted ? "Unmute" : "Mute", true, { let ids = s.selectedClips; s.edit("Mute Clip") { p in for i in ids { p.withClip(i) { $0.muted = !c.muted } } } })]
+        if case .audio(let a) = c.content {
+            items += [nil, ("Make Instrument from Clip", true, { s.makeSampler(from: c) })]
+            if s.engine.missingFiles.contains(a.file) { items.append(("Locate File…", true, { s.locate(a.file) })) }
+        }
+        if c.isPattern { items += [nil, ("Convert to Piano Roll", true, { s.edit("Convert") { $0.withClip(c.id) { let n = $0.soundingNotes.map { Note(start: $0.start, length: $0.length, pitch: $0.pitch, velocity: $0.velocity) }; $0.loopLength = nil; $0.loopPhase = 0; $0.content = .midi(n) } } })] }
+        items += [nil, ("Delete", true, { s.deleteClips() })]
+        return menu(items)
+    }
+    override func updateTrackingAreas() { super.updateTrackingAreas(); trackingAreas.forEach(removeTrackingArea); addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self)) }
+    override func mouseMoved(with e: NSEvent) {
+        switch hit(point(e))?.2 { case .left, .right: NSCursor.resizeLeftRight.set(); case .loop: NSCursor.dragCopy.set(); default: NSCursor.arrow.set() }
+    }
+
+    // MARK: Dropping files
+
+    private func urls(_ i: NSDraggingInfo) -> [URL] { i.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingContentsConformToTypes: [UTType.audio.identifier]]) as? [URL] ?? [] }
+    override func draggingUpdated(_ i: NSDraggingInfo) -> NSDragOperation {
+        guard !urls(i).isEmpty else { return [] }
+        dropRow = row(convert(i.draggingLocation, from: nil).y); needsDisplay = true; return .copy
+    }
+    override func draggingExited(_ i: NSDraggingInfo?) { dropRow = nil; needsDisplay = true }
+    override func performDragOperation(_ i: NSDraggingInfo) -> Bool {
+        let q = convert(i.draggingLocation, from: nil), r = row(q.y); dropRow = nil
+        studio.importAudio(urls(i), track: r.map { studio.project.tracks[$0].id }, at: snapped(studio.timeline.tick(q.x), nil)); return true
+    }
+    override func accessibilityRole() -> NSAccessibility.Role? { .layoutArea }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityLabel() -> String? { "Timeline, \(studio.project.tracks.map { "\($0.name): \($0.clips.count) clips" }.joined(separator: ", "))" }
+}
+
+struct Hosted<V: StudioView>: NSViewRepresentable {
+    @EnvironmentObject var studio: Studio
+    let make: (Studio) -> V
+    var resized: ((CGFloat) -> Void)? = nil
+    func makeNSView(context: Context) -> V { make(studio) }
+    func updateNSView(_ v: V, context: Context) { v.needsDisplay = true }
+}

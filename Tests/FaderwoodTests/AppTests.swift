@@ -1,0 +1,223 @@
+import AppKit
+import AVFoundation
+import CoreMIDI
+import SwiftUI
+import XCTest
+@testable import Faderwood
+@testable import FaderwoodAudio
+import FaderwoodCore
+
+/// Drives the real window, off screen, with real mouse and key events. No sound device is opened.
+/// Set FADERWOOD_SHOTS to a folder to keep pictures of what was drawn.
+@MainActor final class Desk {
+    let studio: Studio, window: NSWindow, root: URL
+    init(size: NSSize = NSSize(width: 1440, height: 880), demo: Bool = true) {
+        Preferences.store = UserDefaults(suiteName: "org.faderwood.tests.\(UUID().uuidString)")!
+        _ = NSApplication.shared
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("faderwood-app-\(UUID().uuidString)")
+        studio = Studio(root: root, live: false); studio.newProject()
+        window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -4000, y: 0), size: size), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = NSHostingView(rootView: MainView().environmentObject(studio).preferredColorScheme(.dark)); window.setContentSize(size)
+        window.orderFront(nil)
+        if demo { fill() }
+        settle()
+    }
+    func settle(_ t: Double = 0.25) { RunLoop.main.run(until: Date().addingTimeInterval(t)) }
+    func close() { studio.engine.shutDown(); window.close(); try? FileManager.default.removeItem(at: root) }
+    func shot(_ name: String) {
+        guard let dir = ProcessInfo.processInfo.environment["FADERWOOD_SHOTS"], let v = window.contentView else { return }
+        settle(); let r = v.bitmapImageRepForCachingDisplay(in: v.bounds)!; v.cacheDisplay(in: v.bounds, to: r)
+        try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+    }
+    func find<T: NSView>(_ t: T.Type) -> T { func go(_ v: NSView) -> T? { if let x = v as? T { return x }; for s in v.subviews { if let x = go(s) { return x } }; return nil }; return go(window.contentView!)! }
+    func mouse(_ v: NSView, _ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, clicks: Int = 1, _ f: NSEvent.ModifierFlags = []) {
+        let e = NSEvent.mouseEvent(with: type, location: v.convert(NSPoint(x: x, y: y), to: nil), modifierFlags: f, timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+        switch type { case .leftMouseDown: v.mouseDown(with: e); case .leftMouseDragged: v.mouseDragged(with: e); default: v.mouseUp(with: e) }
+    }
+    func drag(_ v: NSView, _ a: (CGFloat, CGFloat), _ b: (CGFloat, CGFloat), _ f: NSEvent.ModifierFlags = []) {
+        mouse(v, .leftMouseDown, a.0, a.1, f); for i in 1...4 { let k = CGFloat(i) / 4; mouse(v, .leftMouseDragged, a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k, f) }; mouse(v, .leftMouseUp, b.0, b.1, f)
+    }
+    func click(_ v: NSView, _ x: CGFloat, _ y: CGFloat, clicks: Int = 1, _ f: NSEvent.ModifierFlags = []) { mouse(v, .leftMouseDown, x, y, clicks: clicks, f); mouse(v, .leftMouseUp, x, y, clicks: clicks, f) }
+    @discardableResult func key(_ c: String, code: UInt16 = 0, _ f: NSEvent.ModifierFlags = []) -> Bool {
+        Keys.handle(studio, NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: f, timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: code)!)
+    }
+    private func fill() {
+        let s = studio, bar = s.project.ticksPerBar, ids = s.project.tracks.map(\.id)
+        s.edit("Demo") { p in
+            var beat = DrumPattern(steps: 16)
+            for (l, hits) in [(0, [0, 6, 8, 14]), (1, [4, 12]), (3, [0, 2, 4, 6, 8, 10, 12, 14])] where l < beat.lanes.count { for h in hits { beat.lanes[l].steps[h] = h % 4 == 0 ? 112 : 74 } }
+            p.withChannel(ids[0]) { $0.clips = [Clip(name: "Main beat", start: 0, length: bar * 8, content: .pattern(beat))] }
+            var n: [Note] = []; for (b, chord) in [[48, 60, 64, 67], [45, 57, 60, 64], [41, 57, 60, 65], [43, 59, 62, 67]].enumerated() { for (k, q) in chord.enumerated() { n.append(Note(start: b * bar + k * 240, length: bar - k * 240 - 60, pitch: q, velocity: 96 - k * 9)) } }
+            let keys = Clip(name: "Verse chords", start: 0, length: bar * 4, content: .midi(n)); p.withChannel(ids[1]) { $0.clips = [keys]; $0.sendA = 0.3 }
+            p.loopClip(keys.id, to: bar * 8)
+            p.setAutomation(ids[1], .volume) { $0 = [AutomationPoint(tick: 0, value: 0.4), AutomationPoint(tick: bar * 2, value: 0.8), AutomationPoint(tick: bar * 6, value: 0.7)] }
+        }
+        var x: [Float] = []; for i in 0..<Int(sampleRate * 7) { let t = Float(i) / Float(sampleRate); x.append(sin(t * 1380) * exp(-3 * t.truncatingRemainder(dividingBy: 0.5)) * 0.7) }
+        let u = root.appendingPathComponent("Vocal take.wav"), w = try! WavWriter(u, rate: sampleRate, channels: 1); x.withUnsafeBufferPointer { try! w.write($0) }; try! w.close()
+        s.importAudio([u], track: ids[2], at: bar); settle(0.8)
+    }
+}
+
+@MainActor final class AppTests: XCTestCase {
+    private func desk(_ body: @MainActor (Desk, Studio) throws -> Void) rethrows { let d = Desk(); defer { d.close() }; try body(d, d.studio) }
+
+    func testPictures() throws {
+        desk { d, s in
+            let keys = s.project.tracks[1]
+            s.automationShown[keys.id] = .volume; s.selectedTrack = keys.id; s.open(keys.clips[0].id); d.shot("1-piano-roll")
+            s.open(s.project.tracks[0].clips[0].id); d.shot("2-steps")
+            s.open(s.project.tracks[2].clips[0].id); d.shot("3-audio")
+            s.panel = .mixer; s.edit("fx") { $0.withChannel(keys.id) { $0.effects = [Effect(.eq), Effect(.compressor)] } }; d.shot("4-mixer")
+            s.choose(Presets.synths[0].instrument); s.panel = .sound; d.shot("5-sound")
+            s.notice = Notice(text: "Some audio files are missing: Take 1.wav. Those clips stay silent until you locate them.", isError: true); s.panel = nil; d.shot("6-notice")
+        }
+        let small = Desk(size: NSSize(width: 1080, height: 640)); small.studio.open(small.studio.project.tracks[1].clips[0].id); small.shot("7-small"); small.close()
+        for (n, v) in [("8-knobs", AnyView(KnobSetup())), ("9-export", AnyView(ExportSheet())), ("10-settings", AnyView(SettingsView()))] {
+            let d = Desk(demo: false); d.window.contentView = NSHostingView(rootView: v.environmentObject(d.studio).preferredColorScheme(.dark).background(Theme.window.ui)); d.window.setContentSize(d.window.contentView!.fittingSize); d.shot(n); d.close()
+        }
+    }
+
+    func testClipsMoveTrimLoopCopyAndSplitWithTheMouse() throws {
+        desk { d, s in
+            let v = d.find(TracksView.self), row = Theme.rowHeight, bar = s.project.ticksPerBar; s.snap = 240
+            @MainActor func x(_ t: Int) -> CGFloat { s.timeline.x(t) }; @MainActor func audio() -> [Clip] { s.project.tracks[2].clips }
+            let y = row * 2.5, len = audio()[0].length
+            d.drag(v, (x(bar) + 40, y), (x(bar) + 40 + CGFloat(bar) * s.timeline.pointsPerTick, y)); XCTAssertEqual(audio()[0].start, bar * 2, "drag moves by a bar")
+            s.undo(); XCTAssertEqual(audio()[0].start, bar, "one undo reverses the whole drag"); s.redo()
+            d.drag(v, (x(audio()[0].end) - 3, row * 2 + row * 0.8), (x(bar * 3), y)); XCTAssertEqual(audio()[0].end, bar * 3, "right edge trims"); XCTAssertLessThan(audio()[0].length, len)
+            d.drag(v, (x(bar * 3) - 3, row * 2 + 8), (x(bar * 5), row * 2 + 8)); XCTAssertEqual(audio()[0].end, bar * 5); XCTAssertEqual(audio()[0].loopLength, bar, "upper right edge loops")
+            d.drag(v, (x(bar * 2) + 40, y), (x(bar * 6) + 40, y), .option); XCTAssertEqual(audio().count, 2, "Option-drag copies"); XCTAssertEqual(Set(audio().map(\.start)), [bar * 2, bar * 6])
+            s.seek(bar * 3); s.selectedClips = [audio().first { $0.start == bar * 2 }!.id]; s.splitAtPlayhead(); XCTAssertEqual(audio().count, 3)
+            d.click(v, x(bar * 12), row * 0.5); XCTAssertTrue(s.selectedClips.isEmpty)
+            d.drag(v, (x(bar * 12), row * 2.9), (x(0) + 2, row * 2.1)); XCTAssertEqual(s.selectedClips.count, 3, "rubber band selects"); d.key("\u{7f}", code: 51); XCTAssertEqual(audio().count, 0)
+            d.click(v, x(bar * 9) + 5, row * 1.5, clicks: 2); XCTAssertEqual(s.project.tracks[1].clips.last?.start, bar * 9, "double-click makes a clip"); XCTAssertEqual(s.panel, .editor)
+        }
+    }
+    func testAutomationPointsAreDrawnAndDeleted() throws {
+        desk { d, s in
+            let id = s.project.tracks[0].id; s.automationShown[id] = .pan; d.settle(); let v = d.find(TracksView.self), top = Theme.rowHeight
+            d.click(v, s.timeline.x(3840), top + 6); XCTAssertEqual(s.project.tracks[0].automation["pan"]?.first?.value ?? 0, 1, accuracy: 0.02)
+            d.drag(v, (s.timeline.x(3840), top + 6), (s.timeline.x(7680), top + Theme.laneHeight - 7)); let p = s.project.tracks[0].automation["pan"]!; XCTAssertEqual(p.count, 1); XCTAssertEqual(p[0].tick, 7680); XCTAssertEqual(p[0].value, 0, accuracy: 0.02)
+            d.click(v, s.timeline.x(7680), top + Theme.laneHeight - 7, clicks: 2); XCTAssertTrue(s.project.tracks[0].automation["pan"]?.isEmpty ?? true)
+        }
+    }
+    func testPianoRollDrawsMovesResizesAndQuantizes() throws {
+        desk { d, s in
+            let id = s.project.tracks[1].id; s.newClip(on: id, at: 3840 * 10); d.settle(); let v = d.find(PianoRollView.self), clip = s.openClip!
+            @MainActor func notes() -> [Note] { if case .midi(let n) = s.project.clip(clip)!.content { return n }; return [] }
+            @MainActor func x(_ t: Int) -> CGFloat { 52 + s.editorSpan.x(3840 * 10 + t) }
+            d.click(v, x(960) + 2, 100, clicks: 2); XCTAssertEqual(notes().count, 1); XCTAssertEqual(notes()[0].start, 960); let p = notes()[0].pitch
+            d.drag(v, (x(960) + 3, 100), (x(1920) + 3, 100 - 26)); XCTAssertEqual(notes()[0].start, 1920); XCTAssertEqual(notes()[0].pitch, p + 2)
+            d.drag(v, (x(1920 + 240) - 2, 74), (x(2880), 74)); XCTAssertEqual(notes()[0].length, 960)
+            s.edit("Nudge") { $0.withClip(clip) { $0.editNotes { $0[0].start = 1991 } } }; s.quantize(); XCTAssertEqual(notes()[0].start, 1920)
+            d.drag(v, (x(1920) + 1, v.bounds.height - 30), (x(1920) + 1, v.bounds.height - 6)); XCTAssertLessThan(notes()[0].velocity, 30)
+            d.window.makeFirstResponder(v); d.key("a", .command); d.key("\u{7f}", code: 51); XCTAssertEqual(notes().count, 0); XCTAssertNotNil(s.project.clip(clip), "deleting notes keeps the clip")
+        }
+    }
+    func testWorkFromBeforeTheRenameComesAcross() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("rename-\(UUID().uuidString)"); defer { try? FileManager.default.removeItem(at: base) }
+        Preferences.store = UserDefaults(suiteName: "org.faderwood.tests.\(UUID().uuidString)")!
+        let old = base.appendingPathComponent("Overdub"), new = base.appendingPathComponent("Faderwood"), f = ProjectFile(old.appendingPathComponent("Untitled/a/Untitled.overdub"))
+        var p = Studio.starter(); p.setTempo(93); try f.create(); try f.autosave(p)
+        var set = Preferences(); set.knobsAreSetUp = true; let data = try JSONEncoder().encode(set)
+        EarlierName.bringOver(from: old, to: new, settings: data, store: Preferences.store)
+        let s = Studio(root: new, live: false); s.restore(); XCTAssertEqual(s.project.tempo, 93); XCTAssertTrue(s.preferences.knobsAreSetUp); s.engine.shutDown()
+        XCTAssertEqual(try f.load().project.tempo, 93, "the original is untouched")
+    }
+    func testStepsPaintAndErase() throws {
+        desk { d, s in
+            let c = s.project.tracks[0].clips[0].id; s.open(c); d.settle(); let v = d.find(StepView.self)
+            @MainActor func lane(_ l: Int) -> [Int] { if case .pattern(let p) = s.project.clip(c)!.content { return p.lanes[l].steps }; return [] }
+            let w = (v.bounds.width - 128) / 16, h: CGFloat = min((v.bounds.height - 20) / CGFloat(DrumPattern().lanes.count), 30), y = 16 + h * 2.5
+            d.drag(v, (118 + w * 0.5, y), (118 + w * 3.5, y)); XCTAssertEqual(lane(2).prefix(5).map { $0 > 0 }, [true, true, true, true, false]); s.undo(); XCTAssertEqual(lane(2).filter { $0 > 0 }.count, 0, "one stroke, one undo")
+        }
+    }
+    func testKeyboard() throws {
+        desk { d, s in
+            let id = s.selectedTrack!
+            d.key("m"); XCTAssertTrue(s.project.channel(id)!.muted); d.key("s"); XCTAssertTrue(s.project.channel(id)!.soloed); d.key("c"); XCTAssertTrue(s.project.cycle.on); d.key("k")
+            d.key("x"); XCTAssertEqual(s.panel, .mixer); d.key("x"); XCTAssertNil(s.panel); d.key("p"); XCTAssertEqual(s.panel, .editor); d.key("y"); XCTAssertFalse(s.showLibrary)
+            d.key(" ", code: 49); XCTAssertTrue(s.isPlaying); d.key(" ", code: 49); XCTAssertFalse(s.isPlaying)
+            let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 80, height: 20)); d.window.contentView!.addSubview(f); d.window.makeFirstResponder(f); XCTAssertFalse(d.key("m"), "typing in a field is not a shortcut")
+        }
+    }
+    func testRulerSetsPlayheadAndCycle() throws {
+        desk { d, s in
+            let v = d.find(RulerView.self), bar = s.project.ticksPerBar; s.snap = bar
+            d.click(v, s.timeline.x(bar * 3) + 3, 24); XCTAssertEqual(s.live.tick, bar * 3)
+            s.edit("off") { $0.cycle = Cycle(on: false, start: 0, end: bar) }
+            d.drag(v, (s.timeline.x(bar * 4), 6), (s.timeline.x(bar * 6), 6)); XCTAssertEqual(s.project.cycle, Cycle(on: true, start: bar * 4, end: bar * 6))
+            d.click(v, s.timeline.x(bar * 5), 6); XCTAssertFalse(s.project.cycle.on)
+        }
+    }
+    func testKnobsActOnTheSelectedTrackWithoutJumping() throws {
+        desk { _, s in
+            let k = ControlID(channel: 0, number: 70), m = ControlID(channel: 0, number: 74); s.preferences.controls = [k: .selected(.volume), m: .macro(0)]
+            let id = s.selectedTrack!, before = s.project.channel(id)!.volume
+            s.control(k, 100); XCTAssertEqual(s.project.channel(id)!.volume, before, "first message must not jump")
+            s.control(k, 110); XCTAssertGreaterThan(s.project.channel(id)!.volume, before)
+            s.learning = .track(id, .pan); s.control(ControlID(channel: 0, number: 75), 5); XCTAssertNil(s.learning); XCTAssertEqual(s.preferences.controls[ControlID(channel: 0, number: 75)], .track(id, .pan))
+        }
+    }
+    func testSaveReopenAndCrashRecovery() throws {
+        desk { d, s in
+            let u = d.root.appendingPathComponent("Song.faderwood"), before = s.project
+            XCTAssertTrue(s.save(to: u)); XCTAssertEqual(s.file.url, u); XCTAssertFalse(s.isDirty)
+            s.edit("Tempo") { $0.setTempo(97) }; d.settle(1.9)                        // autosaves, then "crashes"
+            let again = Studio(root: d.root, live: false); XCTAssertTrue(again.openProject(u)); XCTAssertEqual(again.project.tempo, 97); XCTAssertTrue(again.isDirty)
+            XCTAssertEqual(again.project.tracks.count, before.tracks.count); XCTAssertTrue(again.engine.missingFiles.isEmpty, "audio travelled with the project"); again.engine.shutDown()
+        }
+    }
+
+    /// A take whose capture began before the count-in ended must land so that what was played on beat 1 is on beat 1.
+    func testTakeLandsWhereItWasPlayed() throws {
+        try desk { d, s in
+            let id = s.project.tracks[2].id, bar = s.project.ticksPerBar; s.edit("Empty") { $0.withChannel(id) { $0.clips = [] } }
+            @MainActor func record(_ clicks: [Int], frames: Int, clock: RecordClock, began: Int64, until: Int64) throws -> [Track] {
+                try s.file.create(); let u = s.file.audio.appendingPathComponent("t.recording.wav"), w = try WavWriter(u, rate: sampleRate, channels: 1)
+                var x = [Float](repeating: 0, count: frames); for c in clicks { x[c] = 0.9 }
+                try x.withUnsafeBufferPointer { try w.write($0) }; try w.close()
+                s.finish(AudioInput.Take(file: u, frames: frames, rate: sampleRate, hostTime: 0, dropped: 0), began: began, until: until, clock: clock, on: [id]); for _ in 0..<40 where s.isSaving { d.settle(0.05) }
+                return s.project.tracks.filter { $0.kind == .audio }
+            }
+            // Recording starts at bar 3. Capture opened 5,000 samples into the count-in's last stretch; the hit came exactly on bar 4.
+            let second = Int64(sampleRate), start = s.project.samples(bar * 2), oneBar = s.project.samples(bar)
+            var t = try record([5_000 + Int(oneBar)], frames: Int(second) * 6, clock: RecordClock(start: start, cycle: nil), began: -5_000, until: second * 5)
+            XCTAssertEqual(t.count, 1); let c = t[0].clips[0]; XCTAssertEqual(c.start, bar * 2); if case .audio(let a) = c.content { XCTAssertEqual(a.offset, 5_000) }
+            XCTAssertEqual(s.project.samples(c.length), second * 5, accuracy: 30)
+            let out = d.root.appendingPathComponent("mix.wav"); s.edit("Solo") { $0.withChannel(id) { $0.soloed = true } }; s.flush()
+            let e = expectation(description: "export"); Task { @MainActor in try await s.engine.export(s.project, from: 0, to: bar * 6, format: .wav24, url: out) { _ in }; e.fulfill() }; wait(for: [e], timeout: 20)
+            let flat = d.root.appendingPathComponent("flat.wav"); _ = try AudioFiles.convert(out, to: flat); let mix = try AudioSource(flat); let p = mix.peaks(), hit = p.firstIndex(of: p.max()!)! * 256; XCTAssertEqual(Double(hit), Double(s.project.samples(bar * 3)), accuracy: 256, "the hit plays back on bar 4")
+            // Three passes round a one-bar cycle: the last pass stays, the others are kept muted.
+            s.undo(); s.undo(); t = try record([], frames: Int(oneBar) * 3, clock: RecordClock(start: 0, cycle: (0, oneBar)), began: 0, until: oneBar * 3)
+            XCTAssertEqual(t.count, 3); XCTAssertEqual(t.filter(\.muted).count, 2); XCTAssertEqual(Set(t.flatMap(\.clips).map(\.start)), [0]); XCTAssertFalse(t[0].muted)
+        }
+    }
+}
+
+/// Uses the Mac's real sound output, with the master channel muted, and a virtual controller.
+@MainActor final class LiveTests: XCTestCase {
+    func testRecordingFromAControllerAgainstTheRealClock() async throws {
+        Preferences.store = UserDefaults(suiteName: "org.faderwood.tests.\(UUID().uuidString)")!
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("faderwood-live-\(UUID().uuidString)"); defer { try? FileManager.default.removeItem(at: root) }
+        let port = "Fake keys \(UUID().uuidString)", s = Studio(root: root, live: true); s.midi.only = port; s.newProject(); defer { s.engine.shutDown() }
+        try XCTSkipIf(s.engine.outputError != nil, "no sound output on this Mac")
+        s.edit("Quiet") { p in p.master.muted = true; p.countInBars = 0; p.setTempo(240); p.tracks[1].instrument = Presets.synths[0].instrument }
+        s.selectedTrack = s.project.tracks[1].id; s.flush()
+        var client = MIDIClientRef(), source = MIDIEndpointRef(); MIDIClientCreateWithBlock("live" as CFString, &client, nil); MIDISourceCreate(client, port as CFString, &source); defer { MIDIClientDispose(client) }
+        func send(_ b: [UInt8]) { var l = MIDIPacketList(); let k = MIDIPacketListInit(&l); _ = MIDIPacketListAdd(&l, 1024, k, mach_absolute_time(), b.count, b); MIDIReceived(source, &l) }
+        func wait(_ t: Double) async throws { try await Task.sleep(nanoseconds: UInt64(t * 1e9)) }
+        try await wait(1); XCTAssertTrue(s.controllers == [port], "found without setup: \(s.controllers)")
+        await s.startRecording(); XCTAssertTrue(s.isRecording); let t0 = mach_absolute_time()
+        try await wait(0.5); let on = Double(mach_absolute_time() - t0) * Studio.hostToSeconds; send([0x90, 64, 90]); try await wait(0.5); let off = Double(mach_absolute_time() - t0) * Studio.hostToSeconds; send([0x80, 64, 0]); try await wait(0.3)
+        XCTAssertGreaterThan(s.live.tick, 3_000, "the playhead moves"); s.stopRecording()
+        let clip = try XCTUnwrap(s.project.tracks[1].clips.first), n = try XCTUnwrap(clip.soundingNotes.first)
+        let at = Double(s.project.samples(clip.start + n.start)) / sampleRate, held = Double(s.project.samples(n.length)) / sampleRate
+        print("LOAD placed \(Int((at - on) * 1000)) ms from the key press, held \(Int(held * 1000)) ms, output delay \(s.engine.listeningLatency)")
+        // Headphones pulled out while playing: stop where we are, and say so.
+        s.seek(1_920); s.play(); try await wait(0.3); NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: s.engine.output); try await wait(0.4)
+        XCTAssertFalse(s.isPlaying); XCTAssertNotNil(s.notice); let here = s.live.tick; XCTAssertGreaterThan(here, 1_920); s.play(); try await wait(0.3); XCTAssertGreaterThan(s.live.tick, here, "plays on from the same place"); s.stop()
+        XCTAssertEqual(at, on, accuracy: 0.08); XCTAssertEqual(held, off - on, accuracy: 0.01); XCTAssertEqual(n.pitch, 64); XCTAssertEqual(n.velocity, 90)
+    }
+}

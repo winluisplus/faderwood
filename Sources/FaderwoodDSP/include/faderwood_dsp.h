@@ -1,0 +1,133 @@
+// Faderwood real-time audio engine. Copyright the Faderwood contributors. GPL-3.0-or-later.
+#ifndef FADERWOOD_DSP_H
+#define FADERWOOD_DSP_H
+#include <stdint.h>
+#include <stdbool.h>
+#ifdef __OBJC__
+#import <AudioToolbox/AudioToolbox.h>
+#endif
+
+#define OV_SAMPLE_RATE 48000
+#define OV_BLOCK 128
+#define OV_MAX_SLOTS 128
+#define OV_MAX_FX 8
+#define OV_PARAMS 32
+
+typedef struct OvEngine OvEngine;
+typedef struct OvNode OvNode;
+
+typedef enum { OV_TRACK_INSTRUMENT = 0, OV_TRACK_AUDIO, OV_TRACK_BUS, OV_TRACK_MASTER } OvTrackKind;
+typedef enum {
+    OV_NODE_SYNTH = 0, OV_NODE_DRUMS, OV_NODE_SAMPLER,
+    OV_NODE_EQ, OV_NODE_COMPRESSOR, OV_NODE_DRIVE, OV_NODE_CHORUS,
+    OV_NODE_DELAY, OV_NODE_REVERB, OV_NODE_LIMITER, OV_NODE_AUDIO_UNIT
+} OvNodeType;
+
+/// Sample memory. Exactly one of f32 / i16 is set. Interleaved. 48 kHz.
+typedef struct { const float *f32; const int16_t *i16; int32_t channels; int64_t frames; } OvSource;
+
+typedef struct { int64_t start, length; uint8_t pitch, velocity; } OvNote;
+typedef struct { int64_t start, length, offset, fadeIn, fadeOut; float gain; OvSource source; } OvRegion;
+typedef struct { int64_t position; float value; } OvPoint;
+typedef struct { const OvPoint *points; int32_t count; } OvCurve;
+
+typedef struct {
+    OvSource source;
+    uint8_t lowKey, highKey, lowVelocity, highVelocity;
+    float rootKey, tuneCents, gain, pan;
+    float attack, hold, decay, sustain, release;
+    float keyTrack;                 // 1 = follows the keyboard, 0 = fixed pitch
+    float velocityTrack;            // 0...1
+    int64_t offset, end, loopStart, loopEnd;  // loopEnd 0 = no loop
+    int32_t oneShot, group, offBy, sequencePosition, sequenceLength;
+    float randomLow, randomHigh;
+    int32_t onRelease;
+} OvZone;
+
+typedef struct {
+    OvNode *node;
+    float params[OV_PARAMS];
+    int32_t bypass;
+    const OvZone *zones; int32_t zoneCount;
+} OvSlot;
+
+typedef struct {
+    int32_t slot;                   // stable index: meters and live MIDI
+    int32_t kind;
+    OvSlot instrument;
+    OvSlot fx[OV_MAX_FX]; int32_t fxCount;
+    float volume, pan, sends[2];    // volume and sends are fader positions 0...1, pan -1...1
+    int32_t audible, monitor;
+    const OvNote *notes; int32_t noteCount;       // sorted by start
+    const OvRegion *regions; int32_t regionCount;
+    OvCurve volumeCurve, panCurve, sendCurves[2];
+} OvTrack;
+
+/// Tracks must be ordered: instruments and audio, then the two buses, then the master.
+typedef struct {
+    const OvTrack *tracks; int32_t trackCount;
+    int64_t cycleStart, cycleEnd; int32_t cycleOn;
+    double samplesPerBeat; int32_t beatsPerBar;
+    int32_t metronome; float metronomeLevel;
+    void *owner;
+} OvSnapshot;
+
+typedef struct {
+    int64_t position;               // timeline sample at hostTime; may be negative in a count-in
+    int64_t elapsed;                // samples since play, ignoring cycle jumps
+    uint64_t hostTime;
+    int32_t playing;
+} OvClock;
+
+OvEngine *ov_engine_create(void);
+void ov_engine_destroy(OvEngine *e);
+
+/// Main thread. Returns the owner of a snapshot that never reached the audio thread, or NULL.
+void *ov_publish(OvEngine *e, const OvSnapshot *snapshot);
+/// Main thread. Returns the owner of one replaced snapshot, or NULL when none are left.
+void *ov_collect(OvEngine *e);
+
+void ov_play(OvEngine *e, int64_t position, int64_t countIn);
+void ov_stop(OvEngine *e);
+void ov_seek(OvEngine *e, int64_t position);
+OvClock ov_clock(OvEngine *e);
+
+/// Any non-audio thread. slot < 0 addresses every track.
+void ov_midi(OvEngine *e, int32_t slot, uint8_t status, uint8_t data1, uint8_t data2);
+void ov_panic(OvEngine *e);
+
+void ov_monitor_configure(OvEngine *e, double sampleRate);
+void ov_monitor_write(OvEngine *e, const float *left, const float *right, int32_t frames);
+
+/// Peak since the last call. channel 0 left, 1 right.
+float ov_take_peak(OvEngine *e, int32_t slot, int32_t channel);
+float ov_take_load(OvEngine *e);
+
+void ov_render(OvEngine *e, float *left, float *right, int32_t frames, uint64_t hostTime);
+/// Only while the engine is not being rendered elsewhere.
+void ov_reset(OvEngine *e);
+
+OvNode *ov_node_create(OvNodeType type);
+void ov_node_destroy(OvNode *n);
+
+/// Records one input device. Frames are counted from ov_input_start.
+typedef struct OvInput OvInput;
+typedef struct { int64_t frame; uint64_t hostTime; } OvAnchor;
+/// `right` < 0 records one channel. Returns NULL and sets status on failure.
+OvInput *ov_input_create(OvEngine *monitor, uint32_t device, int32_t left, int32_t right, int32_t *status);
+int32_t ov_input_start(OvInput *i);
+void ov_input_destroy(OvInput *i);
+double ov_input_rate(OvInput *i);
+/// Interleaved stereo. One consumer thread.
+int32_t ov_input_read(OvInput *i, float *frames, int32_t maximum);
+OvAnchor ov_input_anchor(OvInput *i);
+float ov_input_take_peak(OvInput *i);
+int64_t ov_input_dropped(OvInput *i);
+
+float ov_fader_gain(float position);
+void ov_prefetch(const OvSource *source, int64_t from, int64_t frames);
+
+#ifdef __OBJC__
+OvNode *ov_node_create_audio_unit(AUAudioUnit *unit);
+#endif
+#endif

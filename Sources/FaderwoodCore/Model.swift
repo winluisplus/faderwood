@@ -1,0 +1,209 @@
+import Foundation
+
+public let ticksPerQuarter = 960
+public let sampleRate = 48_000.0
+
+public struct Note: Codable, Equatable, Identifiable, Sendable {
+    public var id = UUID()
+    public var start: Int          // ticks from the start of the clip's content; negative = trimmed away
+    public var length: Int
+    public var pitch: Int
+    public var velocity: Int
+    public init(start: Int, length: Int, pitch: Int, velocity: Int = 100) {
+        self.start = start; self.length = length; self.pitch = pitch; self.velocity = velocity
+    }
+}
+
+public struct DrumLane: Codable, Equatable, Identifiable, Sendable {
+    public var id = UUID()
+    public var name: String
+    public var pitch: Int
+    public var steps: [Int]        // velocity per step, 0 = off
+    public init(name: String, pitch: Int, steps: [Int]) { self.name = name; self.pitch = pitch; self.steps = steps }
+}
+
+public struct DrumPattern: Codable, Equatable, Sendable {
+    public static let stepTicks = ticksPerQuarter / 4
+    public var lanes: [DrumLane]
+    public var swing = 0.0         // 0 straight ... 1 full triplet
+    public var stepCount: Int { lanes.first?.steps.count ?? 16 }
+    public var ticks: Int { stepCount * Self.stepTicks }
+
+    public static let standardLanes: [(String, Int)] = [
+        ("Kick", 36), ("Snare", 38), ("Clap", 39), ("Closed hat", 42), ("Open hat", 46),
+        ("Low tom", 41), ("Mid tom", 45), ("High tom", 48), ("Rim", 37), ("Cowbell", 56), ("Crash", 49), ("Ride", 51),
+    ]
+    public init(steps: Int = 16) {
+        lanes = Self.standardLanes.map { DrumLane(name: $0.0, pitch: $0.1, steps: Array(repeating: 0, count: steps)) }
+    }
+    public mutating func setStepCount(_ n: Int) {
+        for i in lanes.indices {
+            let old = lanes[i].steps
+            // Growing repeats the pattern, so 16 to 32 keeps the groove going.
+            lanes[i].steps = (0..<n).map { old.isEmpty ? 0 : old[$0 % old.count] }
+        }
+    }
+    public var notes: [Note] {
+        lanes.flatMap { lane in
+            lane.steps.enumerated().compactMap { i, v in
+                guard v > 0 else { return nil }
+                let late = i % 2 == 1 ? Int(Double(Self.stepTicks) * swing / 3) : 0
+                return Note(start: i * Self.stepTicks + late, length: Self.stepTicks / 2, pitch: lane.pitch, velocity: v)
+            }
+        }
+    }
+}
+
+public struct AudioContent: Codable, Equatable, Sendable {
+    public var file: String        // name inside the project's Audio folder
+    public var offset: Int         // frames at 48 kHz
+    public var gain = 0.0          // dB
+    public var fadeIn = 0.0        // seconds
+    public var fadeOut = 0.0
+    public init(file: String, offset: Int = 0) { self.file = file; self.offset = offset }
+}
+
+public enum ClipContent: Codable, Equatable, Sendable {
+    case midi([Note]), pattern(DrumPattern), audio(AudioContent)
+}
+
+public struct Clip: Codable, Equatable, Identifiable, Sendable {
+    public var id = UUID()
+    public var name: String
+    public var start: Int
+    public var length: Int
+    /// When set, content repeats every `loopLength` ticks, starting `loopPhase` ticks in.
+    public var loopLength: Int?
+    public var loopPhase = 0
+    public var muted = false
+    public var content: ClipContent
+    public var end: Int { start + length }
+
+    public init(name: String, start: Int, length: Int, content: ClipContent) {
+        self.name = name; self.start = start; self.length = length; self.content = content
+        if case .pattern(let p) = content { loopLength = p.ticks }
+    }
+    public var isAudio: Bool { if case .audio = content { return true } else { return false } }
+    public var isPattern: Bool { if case .pattern = content { return true } else { return false } }
+
+    /// The start of each pass through the content, relative to the clip. Not looped: one pass at 0.
+    public var passes: [Int] {
+        guard let loop = loopLength, loop > 0 else { return [0] }
+        return Array(stride(from: -(loopPhase % loop), to: length, by: loop))
+    }
+    /// Notes as heard: loops unrolled, trimmed to the clip, relative to the clip start.
+    public var soundingNotes: [Note] {
+        let source: [Note]
+        switch content {
+        case .midi(let n): source = n
+        case .pattern(let p): source = p.notes
+        case .audio: return []
+        }
+        var out: [Note] = []
+        for pass in passes {
+            for n in source where n.start >= 0 && (loopLength == nil || n.start < loopLength!) {
+                var m = n; m.start += pass
+                guard m.start >= 0, m.start < length else { continue }
+                m.length = min(m.length, length - m.start)
+                out.append(m)
+            }
+        }
+        return out.sorted { $0.start < $1.start }
+    }
+}
+
+public enum AutomationTarget: String, Codable, CaseIterable, Sendable {
+    case volume, pan, sendA, sendB
+    public var title: String {
+        switch self { case .volume: "Volume"; case .pan: "Pan"; case .sendA: "Reverb send"; case .sendB: "Delay send" }
+    }
+}
+public struct AutomationPoint: Codable, Equatable, Identifiable, Sendable {
+    public var id = UUID()
+    public var tick: Int
+    public var value: Double       // 0...1; pan is stored as 0 left, 0.5 centre, 1 right
+    public init(tick: Int, value: Double) { self.tick = tick; self.value = value }
+}
+
+public enum TrackKind: String, Codable, Sendable { case instrument, drums, audio, bus, master }
+
+public struct Track: Codable, Equatable, Identifiable, Sendable {
+    public var id = UUID()
+    public var name: String
+    public var kind: TrackKind
+    public var color = 0
+    public var volume = Track.unity     // fader position 0...1
+    public var pan = 0.0                // -1...1
+    public var sendA = 0.0, sendB = 0.0
+    public var muted = false, soloed = false, armed = false, monitoring = false
+    public var instrument: Instrument?
+    public var effects: [Effect] = []
+    public var clips: [Clip] = []
+    public var automation: [String: [AutomationPoint]] = [:]
+
+    /// Fader position for 0 dB (gain = 2 * position cubed).
+    public static let unity = pow(0.5, 1.0 / 3.0)
+    public init(name: String, kind: TrackKind, color: Int = 0, instrument: Instrument? = nil) {
+        self.name = name; self.kind = kind; self.color = color; self.instrument = instrument
+    }
+    public var playsNotes: Bool { kind == .instrument || kind == .drums }
+
+    public func value(_ t: AutomationTarget) -> Double {
+        switch t { case .volume: volume; case .pan: (pan + 1) / 2; case .sendA: sendA; case .sendB: sendB }
+    }
+    public mutating func set(_ t: AutomationTarget, _ v: Double) {
+        let v = min(max(v, 0), 1)
+        switch t { case .volume: volume = v; case .pan: pan = v * 2 - 1; case .sendA: sendA = v; case .sendB: sendB = v }
+    }
+    public static func decibels(_ position: Double) -> Double {
+        position <= 0.001 ? -.infinity : 20 * log10(2 * pow(position, 3))
+    }
+    public static func faderText(_ position: Double) -> String {
+        let d = decibels(position)
+        return d < -80 ? "-∞" : String(format: "%.1f", abs(d) < 0.05 ? 0 : d)
+    }
+}
+
+public struct Cycle: Codable, Equatable, Sendable {
+    public var on = false, start = 0, end = ticksPerQuarter * 16
+    public init(on: Bool = false, start: Int = 0, end: Int = ticksPerQuarter * 16) { self.on = on; self.start = start; self.end = end }
+}
+
+public struct Project: Codable, Equatable, Sendable {
+    public var formatVersion = 1
+    public var tempo = 120.0
+    public var beatsPerBar = 4, beatUnit = 4
+    public var tracks: [Track] = []
+    public var buses: [Track]
+    public var master: Track
+    public var cycle = Cycle()
+    public var metronome = true
+    public var countInBars = 1
+
+    public init() {
+        var reverb = Track(name: "Reverb", kind: .bus), delay = Track(name: "Delay", kind: .bus)
+        reverb.effects = [Effect(.reverb, overrides: ["Mix": 1])]
+        delay.effects = [Effect(.delay, overrides: ["Mix": 1])]
+        buses = [reverb, delay]
+        master = Track(name: "Master", kind: .master)
+        master.effects = [Effect(.limiter)]
+    }
+
+    public var ticksPerBeat: Int { ticksPerQuarter * 4 / beatUnit }
+    public var ticksPerBar: Int { ticksPerBeat * beatsPerBar }
+    public var samplesPerTick: Double { sampleRate * 60 / tempo / Double(ticksPerQuarter) }
+    public func samples(_ ticks: Int) -> Int64 { Int64((Double(ticks) * samplesPerTick).rounded()) }
+    public func ticks(_ samples: Int64) -> Int { Int((Double(samples) / samplesPerTick).rounded()) }
+    public var contentEnd: Int { tracks.flatMap(\.clips).map(\.end).max() ?? 0 }
+    public var channels: [Track] { tracks + buses + [master] }
+
+    /// "bar.beat.sixteenth", counted from 1. Bar 0 and below appear during a count-in.
+    public func positionText(_ tick: Int) -> String {
+        let bar = Int((Double(tick) / Double(ticksPerBar)).rounded(.down)), rest = tick - bar * ticksPerBar
+        return "\(bar + 1).\(rest / ticksPerBeat + 1).\(rest % ticksPerBeat / (ticksPerQuarter / 4) + 1)"
+    }
+    public func isAudible(_ t: Track) -> Bool {
+        if t.kind == .bus || t.kind == .master { return !t.muted }
+        return !t.muted && (t.soloed || !tracks.contains { $0.soloed })
+    }
+}
