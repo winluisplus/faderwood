@@ -41,8 +41,23 @@ and pan changes on the timeline, or record them by turning a knob.
 
 ## Get started
 
-There is no ready-made download yet, so you build the app yourself. You need macOS 13 or
-later and Xcode 15.
+**[Download Faderwood for Mac](https://github.com/winluisplus/faderwood/releases/latest)**
+(macOS 13 or later, Apple silicon or Intel)
+
+1. Open the `.dmg` and drag Faderwood into Applications.
+2. Open Faderwood. macOS will stop it the first time, because the app isn't registered with
+   Apple yet.
+3. Allow it once:
+   - **macOS 15 or later:** open System Settings > Privacy & Security, scroll down and click
+     **Open Anyway**.
+   - **macOS 13 or 14:** right-click Faderwood in Applications, choose **Open**, then **Open**
+     again.
+
+macOS asks for the microphone the first time you use an audio input.
+
+### Build it yourself
+
+With Xcode 15 or later:
 
 ```bash
 git clone https://github.com/winluisplus/faderwood.git
@@ -51,7 +66,7 @@ scripts/build-app.sh
 open build/Faderwood.app
 ```
 
-The app is signed only for the Mac that built it.
+`scripts/build-dmg.sh` makes the disk image.
 
 ## Play it with an AKAI MPK
 

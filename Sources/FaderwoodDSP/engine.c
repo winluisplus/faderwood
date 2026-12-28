@@ -359,7 +359,11 @@ static void block(OvEngine *e, float *outL, float *outR, int n) {
 
 void ov_render(OvEngine *e, float *left, float *right, int32_t frames, uint64_t hostTime) {
     fenv_t saved; fegetenv(&saved);
+#ifdef __x86_64__
+    fesetenv(FE_DFL_DISABLE_SSE_DENORMS_ENV);
+#else
     fesetenv(FE_DFL_DISABLE_DENORMS_ENV);
+#endif
     uint64_t began = mach_absolute_time();
     adopt(e);
     commands(e);
