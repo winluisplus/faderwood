@@ -4,9 +4,27 @@
 microphone, lay down a beat, record over it, and mix it into a finished song. It's free,
 it's open source, and if you have used Logic Pro you will find your way around quickly.
 
-[Get started](#get-started) · [Play it with an AKAI MPK](#play-it-with-an-akai-mpk) · [Shortcuts](#shortcuts) · [Free sounds](#free-sounds) · [Help out](#help-out)
+[Get started](#get-started) · [Sample like on an MPC](#sample-like-on-an-mpc) · [Play it with an AKAI MPK](#play-it-with-an-akai-mpk) · [Shortcuts](#shortcuts) · [Free sounds](#free-sounds) · [Help out](#help-out)
 
 ![A song in Faderwood: drums, piano, guitar, bass and lead on the timeline, with the piano roll open below](docs/studio.png)
+
+## Sample like on an MPC
+
+Turn your voice, a record or anything around you into an instrument. Faderwood has a 16-pad
+sampler that works the way an MPC does: hit a pad to record into it, chop the recording up, and
+play the pieces back as a beat.
+
+![Sixteen pads with a chopped recording, its waveform and its controls](docs/pads.png)
+
+- **Record straight into a pad.** Hold it while you sing and let go to stop. The silence around
+  your sound is trimmed for you.
+- **Chop it.** Spread one recording over the pads, at each hit or in equal parts.
+- **Play it your way.** Use your controller's pads or keys, the mouse, or the computer keyboard.
+  One sample can also be spread over a whole keyboard and played as a melody.
+- **Make it yours.** Trim, reverse, loop and tune each pad, and let pads cut each other off.
+- **Build the beat.** Record your playing, or fill in a step grid with a row for each pad.
+
+[How to sample, step by step](#sample-with-pads-or-keys)
 
 ## Build a beat
 
@@ -14,13 +32,6 @@ Click steps into the drum grid, or play them on your pads. There are four drum k
 in, 16 or 32 steps to fill, and swing when it needs to loosen up.
 
 ![The drum sequencer with a kick, snare and hi-hat pattern](docs/beats.png)
-
-## Sample anything
-
-Record your voice straight into one of 16 pads, chop it up and play it from your controller.
-[See how](#sample-with-pads-or-keys).
-
-![Sixteen pads with a chopped recording, its waveform and its controls](docs/pads.png)
 
 ## Shape the sound
 
