@@ -118,6 +118,27 @@ import XCTest
         XCTAssertEqual(at(o.l).last, at(o.r).last, "together with a clip’s note on the same beat"); XCTAssertEqual(at(o.r).count, 1)
         XCTAssertEqual(m.endRecording(at: 1_000_000)[rig.engine.slot(id)]!.notes(RecordClock(start: 0, cycle: nil), project: p).map(\.start), [960, 1_920])
     }
+    /// A built-in drum kit repeats like the pads do, on whichever sound is held, and other instruments never do.
+    func testRepeatOnADrumKit() {
+        let rig = Rig(); var p = Rig.dry(); let id = p.addTrack(.drums, instrument: Presets.drums[0].instrument), keys = p.addTrack(.instrument, instrument: Presets.synths[0].instrument); rig.engine.update(p)
+        let m = MidiInput(engine: rig.engine), slot = rig.engine.slot(id); m.route(melodic: rig.engine.slot(keys), drums: slot, repeats: [slot], mapped: []); m.repeatPads(.sixteenth); m.beginRecording(slots: [slot, rig.engine.slot(keys)], latency: 0)
+        rig.engine.play(from: 0); m.receive(.noteOn(channel: 9, pitch: 42, velocity: 70)); m.receive(.noteOn(channel: 0, pitch: 60, velocity: 80)); let o = rig.render(48_000).l; m.receive(.noteOff(channel: 9, pitch: 42)); m.receive(.noteOff(channel: 0, pitch: 60))
+        XCTAssertGreaterThan(o.peak, 0.01); let r = m.endRecording(at: 48_000), n = r[slot]!.notes(RecordClock(start: 0, cycle: nil), project: p)
+        XCTAssertEqual(n.map(\.start), (0..<8).map { $0 * 240 }); XCTAssertEqual(Set(n.map(\.pitch)), [42], "a hi-hat stays a hi-hat"); XCTAssertEqual(r[rig.engine.slot(keys)]!.takes.count, 1, "a piano plays once")
+    }
+    func testEveryPackIsCompleteAndSounds() throws {
+        let folder = URL(fileURLWithPath: "Support/Packs"), packs = SamplePack.all(in: folder); XCTAssertEqual(packs.count, 10); XCTAssertEqual(Set(packs.map(\.name)).count, 10)
+        let onDisk = Set(FileManager.default.enumerator(atPath: folder.path)!.compactMap { $0 as? String }.filter { $0.hasSuffix(".caf") }); XCTAssertEqual(onDisk, Set(packs.flatMap(\.sounds).map(\.file)), "nothing missing, nothing left over")
+        let out = Rig().folder.deletingLastPathComponent().appendingPathComponent("packs-" + UUID().uuidString); try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: out) }
+        for p in packs {
+            XCTAssertEqual(p.sounds.map(\.pitch).sorted(), Array(36...51), p.name); XCTAssertEqual(Set(p.sounds.map(\.name)).count, 16); XCTAssertTrue(p.credit.contains("CC0"))
+            for s in p.sounds {
+                let n = try p.copy(s, from: folder, to: out), a = try AudioSource(out.appendingPathComponent(p.audioName(s))), k = a.peak(0, n)
+                XCTAssertEqual(a.frames, n); XCTAssertGreaterThan(k, 0.1, s.file); XCTAssertLessThanOrEqual(k, 1, s.file); XCTAssertGreaterThan(a.peak(0, min(n, 1_920)), k * 0.02, "\(s.file) starts at once"); XCTAssertEqual(try p.copy(s, from: folder, to: out), n, "and is copied once")
+            }
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: out.path).count, 160)
+    }
     func testPadsAreSavedAndOlderVersionsSaySo() throws {
         let u = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).faderwood"); defer { try? FileManager.default.removeItem(at: u) }
         var p = Project(), i = Instrument.kit(); XCTAssertEqual(p.neededFormat, 1); i.pads![3] = Pad(name: "x", file: "x.wav", start: 5, end: 900); i.pads![3].choke = 2; i.pads![3].reversed = true; p.addTrack(.drums, instrument: i)

@@ -228,7 +228,7 @@ struct EditorPanel: View {
                     Hosted { PianoRollView($0) }
                 case .pattern(let p):
                     PanelHeader(title: c.name) {
-                        Spacer()
+                        Spacer(); RepeatControls()
                         Picker("Steps", selection: Binding(get: { p.stepCount }, set: { n in studio.edit("Pattern Length") { $0.withClip(c.id) { $0.editPattern { $0.setStepCount(n) } } } })) { Text("16").tag(16); Text("32").tag(32) }.pickerStyle(.segmented).frame(width: 150)
                         Labelled("Swing", Binding(get: { p.swing }, set: { v in studio.edit("Swing", key: "swing") { $0.withClip(c.id) { $0.editPattern { $0.swing = v } } } }))
                         Button("Clear") { studio.edit("Clear Pattern") { $0.withClip(c.id) { $0.editPattern { for i in $0.lanes.indices { $0.lanes[i].steps = $0.lanes[i].steps.map { _ in 0 } } } } } }

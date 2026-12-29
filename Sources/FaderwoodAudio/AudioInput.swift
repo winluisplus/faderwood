@@ -37,6 +37,8 @@ import FaderwoodDSP
                         else { let m = (0..<n).map { buffer[$0 * 2] }; try m.withUnsafeBufferPointer { try w.write($0) } }
                     } catch { failed = error; writer = nil }
                 }
+                // A device that has only just opened had nothing to tell the time by when the take began.
+                if writer != nil, firstAnchor.hostTime == 0 { firstAnchor = ov_input_anchor(raw) }
                 consumed += Int64(n)
             }
         }
@@ -75,6 +77,8 @@ import FaderwoodDSP
         raw = r; device = d; latency = AudioDevices.latency(d.id, kAudioObjectPropertyScopeInput)
         pump = Pump(r, stereo: right != nil)
     }
+    /// Tests feed the returned input themselves, in place of a microphone.
+    public func openFed(rate: Double = 48_000) -> OpaquePointer { close(); let r = ov_input_create_fed(engine.raw, rate)!; raw = r; pump = Pump(r, stereo: false); return r }
     public func close() {
         pump?.cancel(); pump = nil
         if let raw { ov_input_destroy(raw) }

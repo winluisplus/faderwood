@@ -80,6 +80,7 @@ struct Preferences: Codable {
 
     @Published var selectedPad = 0
     @Published var sampling = Sampling.off
+    var packTurn = UUID()
     @Published var padRepeat = false { didSet { midi.repeatPads(padRepeat ? repeatRate : nil) } }
     @Published var repeatRate = RepeatRate.sixteenth { didSet { midi.repeatPads(padRepeat ? repeatRate : nil) } }
     var sampledTrack: UUID?, closeInput = false, listeningSince = Date()
@@ -186,7 +187,7 @@ struct Preferences: Codable {
     }
     var padTrack: Track? { if panel == .pads, let k = kitTrack { return k }; if let t = track, t.kind == .drums { return t }; return project.tracks.first { $0.kind == .drums } }
     private func route() {
-        midi.route(melodic: engine.slot(playedTrack?.id), drums: engine.slot(padTrack?.id), kits: Set(project.tracks.filter(\.isKit).map { engine.slot($0.id) }), mapped: Set(preferences.controls.keys))
+        midi.route(melodic: engine.slot(playedTrack?.id), drums: engine.slot(padTrack?.id), kits: Set(project.tracks.filter(\.isKit).map { engine.slot($0.id) }), repeats: Set(project.tracks.filter { $0.kind == .drums }.map { engine.slot($0.id) }), mapped: Set(preferences.controls.keys))
         midi.sample(sampling == .off ? nil : engine.slot(sampledTrack))
     }
 
@@ -294,7 +295,7 @@ struct Preferences: Codable {
     func choose(_ preset: Instrument) {
         var i = preset; i.id = UUID()
         let drums = i.kind == .drums
-        if let t = track, t.playsNotes, !t.isKit, (t.kind == .drums) == drums || i.kind == .sampler || i.kind == .audioUnit {
+        if let t = track, t.playsNotes, !t.isKit || holdsPack(t) && t.instrument?.name != "Pads", (t.kind == .drums) == drums || i.kind == .sampler || i.kind == .audioUnit {
             edit("Change Sound") { $0.withChannel(t.id) { t in if t.name == t.instrument?.name { t.name = i.name }; t.instrument = i } }
         } else { edit("Add Track") { p in selectedTrack = p.addTrack(drums ? .drums : .instrument, instrument: i, after: selectedTrack) } }
         flush()

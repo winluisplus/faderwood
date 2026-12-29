@@ -7,7 +7,7 @@ import FaderwoodDSP
 /// Receives every connected MIDI controller and sends notes to the engine with no detour through the main thread.
 public final class MidiInput: @unchecked Sendable {     // shared state is guarded by `lock`
     private struct State {
-        var melodic = 1000, drums = 1000, kits: Set<Int> = []
+        var melodic = 1000, drums = 1000, kits: Set<Int> = [], repeats: Set<Int> = []
         var repeating = false                           // held pads play again and again
         var sampling: Int?, sampled: Set<Int> = []      // while a pad waits to be recorded, playing it doesn’t sound
         var mapped: Set<ControlID> = []
@@ -66,7 +66,7 @@ public final class MidiInput: @unchecked Sendable {     // shared state is guard
         ov_midi(raw, -1, 0xB0, 64, 0)
     }
 
-    public func route(melodic: Int, drums: Int, kits: Set<Int> = [], mapped: Set<ControlID>) { lock.withLockUnchecked { $0.melodic = melodic; $0.drums = drums; $0.kits = kits; $0.mapped = mapped } }
+    public func route(melodic: Int, drums: Int, kits: Set<Int> = [], repeats: Set<Int>? = nil, mapped: Set<ControlID>) { lock.withLockUnchecked { $0.melodic = melodic; $0.drums = drums; $0.kits = kits; $0.repeats = repeats ?? kits; $0.mapped = mapped } }
     /// Notes for this track choose a pad to record instead of playing it. Nil goes back to playing.
     public func sample(_ slot: Int?) { lock.withLockUnchecked { $0.sampling = slot } }
     /// Pads held from now on repeat at this rate. Changing it takes held pads along; nil stops them.
@@ -101,14 +101,14 @@ public final class MidiInput: @unchecked Sendable {     // shared state is guard
                 let to = place(c, key), p = to.pitch; s.held[source, default: []].insert(c * 128 + key)
                 if to.slot == s.sampling { s.sampled.insert(c * 128 + key); ui = { [weak self] in self?.onNote?(p, true); self?.onSample?(p - Pad.firstPitch, true, host) }; break }
                 slot = to.slot; s.routes[c * 128 + key] = to; m = .noteOn(channel: c, pitch: p, velocity: v)
-                if s.repeating, s.kits.contains(to.slot) { again = (to.slot, p, v, true); slot = nil; ui = { [weak self] in self?.onNote?(p, true) }; break }
+                if s.repeating, s.repeats.contains(to.slot) { again = (to.slot, p, v, true); slot = nil; ui = { [weak self] in self?.onNote?(p, true) }; break }
                 if s.recording.contains(slot!) { let t = engine.elapsed(at: host, latency: s.latency); s.recorders[slot!, default: NoteRecorder()].on(p, v, at: t) }
                 ui = { [weak self] in self?.onNote?(p, true) }
             case .noteOff(let c, let key):
                 let to = s.routes.removeValue(forKey: c * 128 + key) ?? place(c, key), p = to.pitch; s.held[source]?.remove(c * 128 + key)
                 if s.sampled.remove(c * 128 + key) != nil { ui = { [weak self] in self?.onNote?(p, false); self?.onSample?(p - Pad.firstPitch, false, host) }; break }
                 slot = to.slot; m = .noteOff(channel: c, pitch: p)
-                if s.kits.contains(to.slot) { again = (to.slot, p, 0, false) }
+                if s.repeats.contains(to.slot) { again = (to.slot, p, 0, false) }
                 if s.recording.contains(slot!) { let t = engine.elapsed(at: host, latency: s.latency); s.recorders[slot!]?.off(p, at: t) }
                 ui = { [weak self] in self?.onNote?(p, false) }
             case .control(let c, let n, let v):

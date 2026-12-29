@@ -152,6 +152,9 @@ typedef struct OvInput OvInput;
 typedef struct { int64_t frame; uint64_t hostTime; } OvAnchor;
 /// `right` < 0 records one channel. Returns NULL and sets status on failure.
 OvInput *ov_input_create(OvEngine *monitor, uint32_t device, int32_t left, int32_t right, int32_t *status);
+/// An input with no device behind it: `ov_input_feed` stands in for the microphone in tests.
+OvInput *ov_input_create_fed(OvEngine *monitor, double rate);
+void ov_input_feed(OvInput *i, const float *left, const float *right, int32_t frames, uint64_t hostTime);
 int32_t ov_input_start(OvInput *i);
 void ov_input_destroy(OvInput *i);
 double ov_input_rate(OvInput *i);

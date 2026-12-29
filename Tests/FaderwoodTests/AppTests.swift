@@ -302,8 +302,40 @@ import FaderwoodCore
                 Task { @MainActor in await s.place(AudioInput.Take(file: u, frames: 132_300, rate: 44_100, hostTime: t, dropped: 0), pad: 2, on: kit, from: t + UInt64(from * Double(tick)), to: t + UInt64(to * Double(tick))); done.fulfill() }; wait(for: [done], timeout: 10); XCTAssertFalse(FileManager.default.fileExists(atPath: u.path)) }
             try take(0.5, 1.2, 2.4); let p = here()[2]; XCTAssertEqual(p.name, "Sample 1"); XCTAssertEqual(Double(p.end - p.start), 24_000, accuracy: 3_000); let src = try XCTUnwrap(s.engine.source(p.file!)); XCTAssertEqual(Double(src.frames), 1.25 * 48_000, accuracy: 200)
             XCTAssertEqual(Double(p.start), 0.33 * 48_000, accuracy: 400, "the silence before it is skipped, not the start of the sound"); XCTAssertGreaterThan(src.peak(p.start, p.start + 700), 0.2)
-            try take(0, 1.2, 2.4); XCTAssertEqual(here()[2], p, "silence never replaces a sound"); XCTAssertNotNil(s.notice); s.notice = nil; try take(0.5, 1.6, 1.61); XCTAssertEqual(here()[2], p); XCTAssertNotNil(s.notice)
-            s.editPad("Tune") { $0.tune = -5 }; try take(0.5, 1.2, 2.4); XCTAssertEqual(here()[2].name, "Sample 2"); XCTAssertEqual(here()[2].tune, -5)
+            try take(0, 1.2, 2.4); XCTAssertEqual(here()[2], p, "silence never replaces a sound"); XCTAssertNotNil(s.notice); s.notice = nil; try take(0.5, 1.6, 1.61); XCTAssertNil(s.notice, "nothing is too short"); XCTAssertEqual(here()[2].name, "Sample 2"); XCTAssertLessThan(here()[2].end - here()[2].start, 3_000)
+            try take(0.5, 90, 95); XCTAssertNil(s.notice); XCTAssertEqual(here()[2].name, "Sample 3", "if the times make no sense, all that was heard is kept"); XCTAssertEqual(Double(here()[2].end - here()[2].start), 24_000, accuracy: 3_000)
+            s.editPad("Tune") { $0.tune = -5 }; try take(0.5, 1.2, 2.4); XCTAssertEqual(here()[2].name, "Sample 4"); XCTAssertEqual(here()[2].tune, -5)
+        }
+    }
+    func testSamplePacks() {
+        desk { d, s in
+            XCTAssertEqual(Studio.packs.count, 10); let drums = s.project.tracks[0].id, clips = s.project.tracks[0].clips, count = s.project.tracks.count
+            @MainActor func pick(_ n: Int) { let q = Studio.packs[n]; s.choose(q); for _ in 0..<200 where s.track?.instrument?.name != q.name { d.settle(0.02) }; XCTAssertNil(s.notice) }
+            @MainActor func heard() -> Float { s.seek(0); s.engine.prefetch(); s.engine.play(from: 0); var l = [Float](repeating: 0, count: 48_000), r = l; for k in 0..<93 { l.withUnsafeMutableBufferPointer { a in r.withUnsafeMutableBufferPointer { b in ov_render(s.engine.raw, a.baseAddress! + k * 512, b.baseAddress! + k * 512, 512, 0) } } }; s.engine.stop(); return l.peak }
+            // A beat keeps its notes and plays with the pack, and packs can be tried one after another.
+            s.selectedTrack = drums; s.panel = nil; for n in 0..<10 { pick(n) }; XCTAssertEqual(s.project.tracks.count, count); XCTAssertEqual(s.selectedTrack, drums); XCTAssertEqual(s.project.tracks[0].clips, clips); XCTAssertEqual(s.panel, .pads)
+            pick(0); for t in s.project.tracks.dropFirst() { s.edit("x") { $0.withChannel(t.id) { $0.muted = true } } }; s.flush(); XCTAssertGreaterThan(heard(), 0.05); XCTAssertEqual(s.engine.missingFiles, []); d.settle(); d.shot("pack")
+            s.edit("x") { $0.withClip(clips[0].id) { $0.editPattern { for i in $0.lanes.indices { let on = $0.lanes[i].pitch == 56 ? 100 : 0; $0.lanes[i].steps = $0.lanes[i].steps.map { _ in on } } } } }; s.flush(); XCTAssertGreaterThan(heard(), 0.05, "a cowbell written for the drum machine"); s.undo(); s.flush()
+            XCTAssertEqual(s.pads.filter { $0.choke == 1 }.map(\.name), ["Hat", "Tight Hat", "Open Hat"])
+            s.choose(Studio.packs[1]); s.choose(Studio.packs[2]); d.settle(1); XCTAssertEqual(s.track?.instrument?.name, "Boom Bap", "the last one clicked wins"); s.undo(); XCTAssertEqual(s.track?.instrument?.name, "Club House")
+            s.choose(Presets.drums[1].instrument); XCTAssertEqual(s.project.tracks.count, count, "back to a built-in kit on the same track"); XCTAssertEqual(s.track?.instrument?.name, "Long Boom Kit")
+            // The user's own sounds are never replaced.
+            pick(3); s.editPad(pad: 4, "x") { $0.file = "My voice.wav" }; pick(4); XCTAssertEqual(s.project.tracks.count, count + 1); XCTAssertEqual(s.project.channel(drums)!.instrument!.pads![4].file, "My voice.wav"); XCTAssertEqual(s.track?.name, "Studio Drums")
+            // Repeat is at hand wherever drums are.
+            s.selectedTrack = s.project.tracks.first { $0.instrument?.name == "Trap" }?.id; s.choose(Presets.drums[0].instrument); s.panel = .sound; s.padRepeat = true; d.settle(); d.shot("repeat-sound"); s.open(clips[0].id); d.settle(); d.shot("repeat-steps")
+        }
+        let small = Desk(size: NSSize(width: 1080, height: 640)); small.studio.open(small.studio.project.tracks[0].clips[0].id); small.shot("repeat-steps-small"); small.studio.selectedTrack = small.studio.project.tracks[0].id; small.studio.panel = .sound; small.settle(); small.shot("repeat-sound-small"); small.close()
+    }
+    /// The microphone opens when Record Sample is clicked, so the take begins before any sound has arrived.
+    func testSamplingWithAMicrophoneThatJustOpened() throws {
+        desk { d, s in
+            s.panel = .pads; s.addKit(); let kit = s.selectedTrack!, second = 1 / Studio.hostToSeconds, raw = s.input.openFed(rate: 48_000)
+            var ready = false; Task { @MainActor in await s.startSampling(); ready = true }; while !ready { d.settle(0.02) }; XCTAssertEqual(s.sampling, .waiting)
+            // Six seconds arrive, with a voice from 1.5 s to 5.2 s. The pad is held from 1.0 s to 5.6 s.
+            let t = mach_absolute_time(), at = { (x: Double) in t + UInt64(x * second) }
+            for k in 0..<563 { let b = (0..<512).map { i -> Float in let n = k * 512 + i; return n >= 72_000 && n < 249_600 ? sinf(Float(n % 4_800) * 0.0576) * 0.4 : 0 }; ov_input_feed(raw, b, b, 512, at(Double(k * 512) / 48_000)); if k % 60 == 0 { d.settle(0.03) } }
+            s.midi.receive(.noteOn(channel: 9, pitch: 36, velocity: 90), at: at(1)); d.settle(0.05); s.midi.receive(.noteOff(channel: 9, pitch: 36), at: at(5.6)); d.settle(0.2); for _ in 0..<100 where s.isSaving { d.settle(0.05) }
+            let p = s.project.channel(kit)!.instrument!.pads![0]; XCTAssertNil(s.notice, s.notice?.text ?? ""); XCTAssertEqual(p.name, "Sample 1"); XCTAssertEqual(Double(p.end - p.start) / 48_000, 3.7, accuracy: 0.1); s.input.close()
         }
     }
     func testMasterPanel() throws {

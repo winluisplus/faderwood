@@ -12,6 +12,7 @@ cp "$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/Faderwo
 strip -S -x "$app/Contents/MacOS/Faderwood"     # leaves out the builder's own folder names
 cp Support/Info.plist "$app/Contents/Info.plist"
 cp Support/Faderwood.icns LICENSE "$app/Contents/Resources/"
+cp -R Support/Packs "$app/Contents/Resources/"
 codesign --force --sign - --entitlements Support/Faderwood.entitlements "$app"
 ln -s /Applications "$out/disk/Applications"
 hdiutil create -quiet -volname "Faderwood" -srcfolder "$out/disk" -format UDZO -fs HFS+ "$dmg"

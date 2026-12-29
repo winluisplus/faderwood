@@ -13,25 +13,34 @@ struct OvInput {
     AudioBufferList *list; float *scratch;
 };
 
+void ov_input_feed(OvInput *in, const float *l, const float *r, int32_t n, uint64_t host) {
+    int64_t w = atomic_load_explicit(&in->written, memory_order_relaxed), rd = atomic_load_explicit(&in->read, memory_order_acquire);
+    float pk = 0;
+    if (w + n - rd <= SIZE) {
+        for (int32_t i = 0; i < n; i++) { int64_t k = (w + i) & (SIZE - 1); in->ring[k * 2] = l[i]; in->ring[k * 2 + 1] = r[i]; }
+        uint32_t q = atomic_load_explicit(&in->sequence, memory_order_relaxed);
+        atomic_store_explicit(&in->sequence, q + 1, memory_order_relaxed); atomic_thread_fence(memory_order_release);
+        in->anchor = (OvAnchor){ w, host };
+        atomic_store_explicit(&in->sequence, q + 2, memory_order_release);
+        atomic_store_explicit(&in->written, w + n, memory_order_release);
+    } else atomic_fetch_add(&in->dropped, n);
+    for (int32_t i = 0; i < n; i++) { float a = fabsf(l[i]), b = fabsf(r[i]); if (a > pk) pk = a; if (b > pk) pk = b; }
+    if (pk > atomic_load_explicit(&in->peak, memory_order_relaxed)) atomic_store_explicit(&in->peak, pk, memory_order_relaxed);
+    if (in->engine) ov_monitor_write(in->engine, l, r, n);
+}
+OvInput *ov_input_create_fed(OvEngine *engine, double rate) {
+    OvInput *in = calloc(1, sizeof *in); in->engine = engine; in->rate = rate; in->ring = calloc(SIZE * 2, 4);
+    if (engine) ov_monitor_configure(engine, rate);
+    return in;
+}
+
 static OSStatus capture(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts, UInt32 bus, UInt32 n, AudioBufferList *io) {
     (void)io; OvInput *in = ref; if (n > FRAMES) return kAudioUnitErr_TooManyFramesToProcess;
     for (int c = 0; c < in->channels; c++) { in->list->mBuffers[c].mData = in->scratch + c * FRAMES; in->list->mBuffers[c].mDataByteSize = n * 4; }
     OSStatus s = AudioUnitRender(in->unit, flags, ts, bus, n, in->list);
     if (s) return s;
     const float *l = in->scratch + in->left * FRAMES, *r = in->scratch + (in->right < 0 ? in->left : in->right) * FRAMES;
-    int64_t w = atomic_load_explicit(&in->written, memory_order_relaxed), rd = atomic_load_explicit(&in->read, memory_order_acquire);
-    float pk = 0;
-    if (w + n - rd <= SIZE) {
-        for (UInt32 i = 0; i < n; i++) { int64_t k = (w + i) & (SIZE - 1); in->ring[k * 2] = l[i]; in->ring[k * 2 + 1] = r[i]; }
-        uint32_t q = atomic_load_explicit(&in->sequence, memory_order_relaxed);
-        atomic_store_explicit(&in->sequence, q + 1, memory_order_relaxed); atomic_thread_fence(memory_order_release);
-        in->anchor = (OvAnchor){ w, ts->mHostTime };
-        atomic_store_explicit(&in->sequence, q + 2, memory_order_release);
-        atomic_store_explicit(&in->written, w + n, memory_order_release);
-    } else atomic_fetch_add(&in->dropped, n);
-    for (UInt32 i = 0; i < n; i++) { float a = fabsf(l[i]), b = fabsf(r[i]); if (a > pk) pk = a; if (b > pk) pk = b; }
-    if (pk > atomic_load_explicit(&in->peak, memory_order_relaxed)) atomic_store_explicit(&in->peak, pk, memory_order_relaxed);
-    if (in->engine) ov_monitor_write(in->engine, l, r, n);
+    ov_input_feed(in, l, r, (int32_t)n, ts->mHostTime);
     return noErr;
 }
 
@@ -61,7 +70,7 @@ OvInput *ov_input_create(OvEngine *engine, uint32_t device, int32_t left, int32_
     if (engine) ov_monitor_configure(engine, in->rate);
     return in;
 }
-int32_t ov_input_start(OvInput *in) { return AudioOutputUnitStart(in->unit); }
+int32_t ov_input_start(OvInput *in) { return !in->unit ? 0 : AudioOutputUnitStart(in->unit); }
 void ov_input_destroy(OvInput *in) {
     if (!in) return;
     if (in->unit) { AudioOutputUnitStop(in->unit); AudioUnitUninitialize(in->unit); AudioComponentInstanceDispose(in->unit); }

@@ -58,10 +58,12 @@ public enum Chop {
 extension ZoneSet {
     /// Pads in engine form. `source` gives nil for a recording that is missing; that pad stays silent.
     convenience init(pads: [Pad], source: (String) -> AudioSource?) {
-        self.init(pads.enumerated().compactMap { i, p -> (SFZRegion, AudioSource)? in
+        // The drum machine’s cowbell is the one lane of a beat above the sixteen pads; the percussion pad plays it.
+        let lanes = pads.enumerated().map { ($0, $1, Pad.firstPitch + $0) } + (pads.count == Pad.count ? [(11, pads[11], 56)] : [])
+        self.init(lanes.compactMap { i, p, pitch -> (SFZRegion, AudioSource)? in
             guard let f = p.file, let s = source(f) else { return nil }
             let end = min(max(p.end, 0), s.frames), start = min(max(p.start, 0), end); guard end - start > 1 else { return nil }
-            var r = SFZRegion(); let kit = pads.count > 1, pitch = Pad.firstPitch + i
+            var r = SFZRegion(); let kit = pads.count > 1
             if kit { r.lokey = pitch; r.hikey = pitch; r.keytrack = 0; r.group = p.choke > 0 ? p.choke : 100 + i; r.offBy = r.group } else { r.root = 60 }
             r.tune = Double(p.tune * 100 + p.cents); r.volume = p.gain; r.pan = p.pan * 100
             r.attack = p.attack; r.release = p.release; r.veltrack = p.velocity * 100

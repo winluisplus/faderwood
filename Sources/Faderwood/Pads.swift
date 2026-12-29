@@ -50,6 +50,32 @@ extension Studio {
             if urls.count > Pad.count - i { notice = Notice(text: "Only the first \(Pad.count - i) sounds fit on the pads.") }
         }
     }
+    // MARK: Sample packs
+
+    static let packFolder: URL? = [Bundle.main.resourceURL?.appendingPathComponent("Packs"), URL(fileURLWithPath: "Support/Packs")].compactMap { $0 }.first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("packs.json").path) }
+    static let packs = SamplePack.all(in: packFolder)
+    private static let packFiles = Set(packs.flatMap { p in p.sounds.map(p.audioName) })
+    /// Pads with nothing of the user's own on them can be swapped for others.
+    func holdsPack(_ t: Track) -> Bool { t.isKit && t.instrument!.pads!.allSatisfy { $0.file.map(Self.packFiles.contains) ?? true } }
+    /// Puts a pack on the selected drum track, whose beats then play with it, or else on a new track.
+    func choose(_ pack: SamplePack) {
+        guard let folder = Self.packFolder else { return }
+        let f = file, target = track.flatMap { $0.kind == .drums && (!$0.isKit || holdsPack($0)) ? $0.id : nil }, turn = UUID(); packTurn = turn
+        Task {
+            do {
+                try f.create()
+                let lengths = try await Task.detached { try pack.sounds.map { try pack.copy($0, from: folder, to: f.audio) } }.value
+                guard f == file, packTurn == turn else { return }      // another was chosen meanwhile
+                var i = Instrument.kit(); i.name = pack.name
+                for (s, n) in zip(pack.sounds, lengths) where (0..<Pad.count).contains(s.pitch - Pad.firstPitch) { var p = Pad(name: s.name, file: pack.audioName(s), end: n); p.choke = s.choke ?? 0; i.pads![s.pitch - Pad.firstPitch] = p }
+                if let id = target, project.channel(id) != nil { edit("Change Sound") { $0.withChannel(id) { t in if t.name == t.instrument?.name { t.name = i.name }; t.instrument = i } } }
+                else { edit("Add Track") { p in selectedTrack = p.addTrack(.drums, name: i.name, instrument: i, after: selectedTrack) } }
+                selectedPad = 0; if panel == nil || panel == .sound { panel = .pads }
+                flush()
+            } catch { notice = Notice(text: "“\(pack.name)” couldn’t be loaded. \(error.localizedDescription)", isError: true) }
+        }
+    }
+
     enum Cut { case hits, parts(Int) }
     /// Spreads one sound over the pads. When other pads are in use, the pieces go to a new track.
     func chop(_ pad: Pad, name: String? = nil, _ how: Cut) {
@@ -136,12 +162,13 @@ extension Studio {
     /// Cuts the part between two moments out of a take and puts it on a pad, without the silence around it.
     func place(_ take: AudioInput.Take, pad i: Int, on id: UUID?, from: UInt64, to: UInt64) async {
         func frame(_ h: UInt64) -> Double { (Double(h) - Double(take.hostTime)) * Self.hostToSeconds * take.rate }
-        let a = max(Int(frame(from) - 0.03 * take.rate), 0), b = min(Int(frame(to) + 0.02 * take.rate), take.frames), f = file, name = f.freshAudioName("Sample 1".replacingOccurrences(of: "1", with: "\(nextSample)")), url = f.audio.appendingPathComponent(name)
+        var a = Int(max(frame(from) - 0.03 * take.rate, 0)), b = Int(min(frame(to) + 0.02 * take.rate, Double(take.frames)))
+        if b <= a { a = 0; b = take.frames }       // better all that was heard than nothing
+        let part = a..<b, f = file, name = f.freshAudioName("Sample 1".replacingOccurrences(of: "1", with: "\(nextSample)")), url = f.audio.appendingPathComponent(name)
         defer { try? FileManager.default.removeItem(at: take.file) }
-        guard Double(to &- from) * Self.hostToSeconds >= 0.05, b > a else { notice = Notice(text: "That was too short to sample. Hold the pad for as long as the sound lasts, or tap it to start and tap again to stop."); return }
         do {
             let sound = try await Task.detached { () -> (Range<Int>?, Int) in
-                let n = try AudioFiles.convert(take.file, to: url, sourceRate: take.rate, part: a..<b); return (Chop.sound(in: try AudioSource(url)), n)
+                let n = try AudioFiles.convert(take.file, to: url, sourceRate: take.rate, part: part); return (Chop.sound(in: try AudioSource(url)), n)
             }.value
             guard let r = sound.0 else { try? FileManager.default.removeItem(at: url); notice = Notice(text: "Only silence was recorded, so the pad wasn’t changed. Check the input in Settings.", isError: true); return }
             guard f == file, let id, project.channel(id)?.isKit == true else { return }
@@ -167,13 +194,7 @@ struct PadsPanel: View {
                 PanelHeader(title: t.name) {
                     SampleButton(live: studio.live)
                     Spacer()
-                    if studio.sampling == .off {     // a pad being recorded doesn’t repeat
-                        Button { studio.padRepeat.toggle() } label: {
-                            Label("Repeat", systemImage: "repeat").foregroundStyle((studio.padRepeat ? Theme.accent : Theme.text).ui).padding(.horizontal, 8).frame(height: 19)
-                                .background(RoundedRectangle(cornerRadius: 5).fill(studio.padRepeat ? Theme.accent.ui.opacity(0.25) : Theme.control.ui)).contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityAddTraits(studio.padRepeat ? .isSelected : []).help("Held pads play again and again, in time with the song (N)")
-                        Picker("Repeat every", selection: $studio.repeatRate) { ForEach(RepeatRate.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.labelsHidden().frame(width: 104).help("How often a held pad repeats. You can change it while you hold one.")
-                    }
+                    if studio.sampling == .off { RepeatControls() }     // a pad being recorded doesn’t repeat
                     Button("Load Sound…") { Commands.loadPad(studio) }.help("Put audio files on this pad and the ones after it. You can also drop them on a pad.")
                     Menu("Chop") {
                         Button("At Each Hit") { studio.chop(p, .hits) }; Divider()
@@ -217,6 +238,18 @@ private struct SampleButton: View {
             let s = Double(mach_absolute_time() &- since) * Studio.hostToSeconds
             return "Recording pad \(p + 1)  \(String(format: "%.1f s", max(s, 0)))" + (latched ? "  Tap to stop" : "")
         }
+    }
+}
+
+/// Note repeat, for pads and drum kits alike.
+struct RepeatControls: View {
+    @EnvironmentObject var studio: Studio
+    var body: some View {
+        Button { studio.padRepeat.toggle() } label: {
+            Label("Repeat", systemImage: "repeat").foregroundStyle((studio.padRepeat ? Theme.accent : Theme.text).ui).padding(.horizontal, 8).frame(height: 19)
+                .background(RoundedRectangle(cornerRadius: 5).fill(studio.padRepeat ? Theme.accent.ui.opacity(0.25) : Theme.control.ui)).contentShape(Rectangle())
+        }.buttonStyle(.plain).fixedSize().accessibilityAddTraits(studio.padRepeat ? .isSelected : []).help("Held pads and drums play again and again, in time with the song (N)")
+        Picker("Repeat every", selection: $studio.repeatRate) { ForEach(RepeatRate.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.labelsHidden().frame(width: 104).help("How often a held pad repeats. You can change it while you hold one.")
     }
 }
 

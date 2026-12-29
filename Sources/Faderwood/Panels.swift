@@ -344,7 +344,7 @@ struct SoundPanel: View {
     var body: some View {
         if let t = studio.track {
             VStack(spacing: 0) {
-                PanelHeader(title: t.instrument?.name ?? t.name) { Spacer(); if t.instrument != nil { Text("Knobs 5–8 on your controller move the first controls of each sound").font(Theme.caption).foregroundStyle(Theme.faint.ui) } }
+                PanelHeader(title: t.instrument?.name ?? t.name) { Spacer(); if t.kind == .drums { RepeatControls() } else if t.instrument != nil { Text("Knobs 5–8 on your controller move the first controls of each sound").font(Theme.caption).foregroundStyle(Theme.faint.ui) } }
                 ScrollView {
                     VStack(alignment: .leading, spacing: Theme.pad) {
                         if let i = t.instrument { instrument(i) }
@@ -415,21 +415,26 @@ struct LibraryPanel: View {
             TextField("Search sounds", text: $search).textFieldStyle(.roundedBorder).padding(Theme.gap)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
+                    let packs = Studio.packs.filter { match($0.name) }
+                    if !packs.isEmpty { heading("Sample packs"); ForEach(packs) { p in item(p.name) { studio.choose(p) }.help(p.credit) } }
                     ForEach(groups, id: \.0) { g in heading(g.0); ForEach(g.1, id: \.id) { row($0) } }
                     let units = Self.units.filter { match($0.name) }
                     if !units.isEmpty { heading("Plug-in instruments"); ForEach(units, id: \.self) { u in row({ var i = Instrument(.audioUnit, name: u.name); i.audioUnit = u; return i }()) } }
                     let remote = RemoteInstrument.catalog.filter { match($0.name) && !studio.library.isInstalled($0) }
                     if !remote.isEmpty { heading("Free downloads"); ForEach(remote) { Download(item: $0) }; Text("Salamander piano by Alexander Holm (CC BY 3.0). VSCO 2 and Virtuosity Drums by Versilian Studios (CC0).").font(Theme.caption).foregroundStyle(Theme.faint.ui).padding(Theme.gap) }
-                    if groups.isEmpty && units.isEmpty && remote.isEmpty { Text("No sounds match “\(search)”.").font(Theme.body).foregroundStyle(Theme.secondary.ui).padding(Theme.pad) }
+                    if packs.isEmpty && groups.isEmpty && units.isEmpty && remote.isEmpty { Text("No sounds match “\(search)”.").font(Theme.body).foregroundStyle(Theme.secondary.ui).padding(Theme.pad) }
                 }.padding(.bottom, Theme.pad)
             }
         }.background(Theme.window.ui)
     }
     private func heading(_ s: String) -> some View { Text(s).font(Theme.strong).foregroundStyle(Theme.secondary.ui).padding(.horizontal, Theme.pad).padding(.top, Theme.pad).padding(.bottom, 3) }
-    private func row(_ i: Instrument) -> some View {
-        let on = studio.track?.instrument?.name == i.name
-        return Button { studio.choose(i) } label: { Text(i.name).font(Theme.body).foregroundStyle(Theme.text.ui).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Theme.pad).frame(height: 24).background((on ? Theme.accent.withAlphaComponent(0.28) : .clear).ui).contentShape(Rectangle()) }
+    private func item(_ name: String, _ choose: @escaping () -> Void) -> some View {
+        let on = studio.track?.instrument?.name == name
+        return Button(action: choose) { Text(name).font(Theme.body).foregroundStyle(Theme.text.ui).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Theme.pad).frame(height: 24).background((on ? Theme.accent.withAlphaComponent(0.28) : .clear).ui).contentShape(Rectangle()) }
             .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+    }
+    private func row(_ i: Instrument) -> some View {
+        item(i.name) { studio.choose(i) }
             .contextMenu { if let k = studio.installed.first(where: { $0.name == i.name }) { if !k.credit.isEmpty { Text(k.credit) }; Button("Move to Trash") { try? studio.library.remove(k); studio.installed = studio.library.installed() } } }
     }
     private struct Download: View {

@@ -1,0 +1,1041 @@
+[
+ {
+  "name": "Club House",
+  "credit": "Sonic Pi samples, from Freesound (CC0); Made with Faderwood (CC0)",
+  "sounds": [
+   {
+    "pitch": 36,
+    "name": "Kick",
+    "file": "Club House/36 Kick.caf",
+    "from": "Sonic Pi bd_haus"
+   },
+   {
+    "pitch": 37,
+    "name": "Rim",
+    "file": "Club House/37 Rim.caf",
+    "from": "Faderwood own2_37"
+   },
+   {
+    "pitch": 38,
+    "name": "Snare",
+    "file": "Club House/38 Snare.caf",
+    "from": "Sonic Pi sn_dub"
+   },
+   {
+    "pitch": 39,
+    "name": "Clap",
+    "file": "Club House/39 Clap.caf",
+    "from": "Faderwood own2_39"
+   },
+   {
+    "pitch": 40,
+    "name": "Snare 2",
+    "file": "Club House/40 Snare 2.caf",
+    "from": "Sonic Pi sn_generic"
+   },
+   {
+    "pitch": 41,
+    "name": "Low Tom",
+    "file": "Club House/41 Low Tom.caf",
+    "from": "Faderwood own2_41"
+   },
+   {
+    "pitch": 42,
+    "name": "Hat",
+    "file": "Club House/42 Hat.caf",
+    "choke": 1,
+    "from": "Sonic Pi hat_zild"
+   },
+   {
+    "pitch": 43,
+    "name": "Kick 2",
+    "file": "Club House/43 Kick 2.caf",
+    "from": "Sonic Pi bd_klub"
+   },
+   {
+    "pitch": 44,
+    "name": "Tight Hat",
+    "file": "Club House/44 Tight Hat.caf",
+    "choke": 1,
+    "from": "Sonic Pi hat_snap"
+   },
+   {
+    "pitch": 45,
+    "name": "Mid Tom",
+    "file": "Club House/45 Mid Tom.caf",
+    "from": "Faderwood own2_45"
+   },
+   {
+    "pitch": 46,
+    "name": "Open Hat",
+    "file": "Club House/46 Open Hat.caf",
+    "choke": 1,
+    "from": "Sonic Pi hat_cats"
+   },
+   {
+    "pitch": 47,
+    "name": "Cowbell",
+    "file": "Club House/47 Cowbell.caf",
+    "from": "Faderwood own2_56"
+   },
+   {
+    "pitch": 48,
+    "name": "High Tom",
+    "file": "Club House/48 High Tom.caf",
+    "from": "Faderwood own2_48"
+   },
+   {
+    "pitch": 49,
+    "name": "Crash",
+    "file": "Club House/49 Crash.caf",
+    "from": "Sonic Pi elec_cymbal"
+   },
+   {
+    "pitch": 50,
+    "name": "Shaker",
+    "file": "Club House/50 Shaker.caf",
+    "from": "Faderwood own2_70"
+   },
+   {
+    "pitch": 51,
+    "name": "Ride",
+    "file": "Club House/51 Ride.caf",
+    "from": "Sonic Pi ride_tri"
+   }
+  ]
+ },
+ {
+  "name": "Warehouse Techno",
+  "credit": "Sonic Pi samples, from Freesound (CC0); Made with Faderwood (CC0)",
+  "sounds": [
+   {
+    "pitch": 36,
+    "name": "Kick",
+    "file": "Warehouse Techno/36 Kick.caf",
+    "from": "Sonic Pi bd_tek"
+   },
+   {
+    "pitch": 37,
+    "name": "Click",
+    "file": "Warehouse Techno/37 Click.caf",
+    "from": "Sonic Pi elec_twip"
+   },
+   {
+    "pitch": 38,
+    "name": "Snare",
+    "file": "Warehouse Techno/38 Snare.caf",
+    "from": "Sonic Pi elec_snare"
+   },
+   {
+    "pitch": 39,
+    "name": "Clap",
+    "file": "Warehouse Techno/39 Clap.caf",
+    "from": "Faderwood own0_39"
+   },
+   {
+    "pitch": 40,
+    "name": "Snare 2",
+    "file": "Warehouse Techno/40 Snare 2.caf",
+    "from": "Sonic Pi sn_dolf"
+   },
+   {
+    "pitch": 41,
+    "name": "Low Tom",
+    "file": "Warehouse Techno/41 Low Tom.caf",
+    "from": "Sonic Pi elec_bong"
+   },
+   {
+    "pitch": 42,
+    "name": "Hat",
+    "file": "Warehouse Techno/42 Hat.caf",
+    "choke": 1,
+    "from": "Sonic Pi hat_hier"
+   },
+   {
+    "pitch": 43,
+    "name": "Kick 2",
+    "file": "Warehouse Techno/43 Kick 2.caf",
+    "from": "Sonic Pi bd_fat"
+   },
+   {
+    "pitch": 44,
+    "name": "Short Hat",
+    "file": "Warehouse Techno/44 Short Hat.caf",
+    "choke": 1,
+    "from": "Sonic Pi hat_star"
+   },
+   {
+    "pitch": 45,
+    "name": "Fuzz Tom",
+    "file": "Warehouse Techno/45 Fuzz Tom.caf",
+    "from": "Sonic Pi elec_fuzz_tom"
+   },
+   {
+    "pitch": 46,
+    "name": "Open Hat",
+    "file": "Warehouse Techno/46 Open Hat.caf",
+    "choke": 1,
+    "from": "Sonic Pi hat_gump"
+   },
+   {
+    "pitch": 47,
+    "name": "Impact",
+    "file": "Warehouse Techno/47 Impact.caf",
+    "from": "Sonic Pi perc_impact2"
+   },
+   {
+    "pitch": 48,
+    "name": "Ping",
+    "file": "Warehouse Techno/48 Ping.caf",
+    "from": "Sonic Pi elec_ping"
+   },
+   {
+    "pitch": 49,
+    "name": "Crash",
+    "file": "Warehouse Techno/49 Crash.caf",
+    "from": "Faderwood own0_49"
+   },
+   {
+    "pitch": 50,
+    "name": "Metal",
+    "file": "Warehouse Techno/50 Metal.caf",
+    "from": "Sonic Pi glitch_perc4"
+   },
+   {
+    "pitch": 51,
+    "name": "Ride",
+    "file": "Warehouse Techno/51 Ride.caf",
+    "from": "Sonic Pi ride_via"
+   }
+  ]
+ },
+ {
+  "name": "Boom Bap",
+  "credit": "Sonic Pi samples, from Freesound (CC0); Made with Faderwood (CC0)",
+  "sounds": [
+   {
+    "pitch": 36,
+    "name": "Kick",
+    "file": "Boom Bap/36 Kick.caf",
+    "from": "Sonic Pi drum_heavy_kick"
+   },
+   {
+    "pitch": 37,
+    "name": "Rim",
+    "file": "Boom Bap/37 Rim.caf",
+    "from": "Faderwood own3_37"
+   },
+   {
+    "pitch": 38,
+    "name": "Snare",
+    "file": "Boom Bap/38 Snare.caf",
+    "from": "Sonic Pi sn_zome"
+   },
+   {
+    "pitch": 39,
+    "name": "Snap",
+    "file": "Boom Bap/39 Snap.caf",
+    "from": "Sonic Pi perc_snap2"
+   },
+   {
+    "pitch": 40,
+    "name": "Snare 2",
+    "file": "Boom Bap/40 Snare 2.caf",
+    "from": "Faderwood own3_38"
+   },
+   {
+    "pitch": 41,
+    "name": "Boom",
+    "file": "Boom Bap/41 Boom.caf",
+    "from": "Sonic Pi bd_boom"
+   },
+   {
+    "pitch": 42,
+    "name": "Hat",
+    "file": "Boom Bap/42 Hat.caf",
+    "choke": 1,
+    "from": "Sonic Pi hat_raw"
+   },
+   {
+    "pitch": 43,
+    "name": "Kick 2",
+    "file": "Boom Bap/43 Kick 2.caf",
+    "from": "Sonic Pi bd_jazz"
+   },
+   {
+    "pitch": 44,
+    "name": "Dusty Hat",
+    "file": "Boom Bap/44 Dusty Hat.caf",
+    "choke": 1,
+    "from": "Sonic Pi hat_cab"
+   },
+   {
+    "pitch": 45,
+    "name": "Scratch",
+    "file": "Boom Bap/45 Scratch.caf",
+    "from": "Sonic Pi vinyl_scratch"
+   },
+   {
+    "pitch": 46,
+    "name": "Open Hat",
+    "file": "Boom Bap/46 Open Hat.caf",
+    "choke": 1,
+    "from": "Faderwood own3_46"
+   },
+   {
+    "pitch": 47,
+    "name": "Backspin",
+    "file": "Boom Bap/47 Backspin.caf",
+    "from": "Sonic Pi vinyl_backspin"
+   },
+   {
+    "pitch": 48,
+    "name": "Bass Hit",
+    "file": "Boom Bap/48 Bass Hit.caf",
+    "from": "Sonic Pi bass_voxy_hit_c"
+   },
+   {
+    "pitch": 49,
+    "name": "Crash",
+    "file": "Boom Bap/49 Crash.caf",
+    "from": "Sonic Pi drum_cymbal_soft"
+   },
+   {
+    "pitch": 50,
+    "name": "Rewind",
+    "file": "Boom Bap/50 Rewind.caf",
+    "from": "Sonic Pi vinyl_rewind"
+   },
+   {
+    "pitch": 51,
+    "name": "Shaker",
+    "file": "Boom Bap/51 Shaker.caf",
+    "from": "Faderwood own3_70"
+   }
+  ]
+ },
+ {
+  "name": "Trap",
+  "credit": "Sonic Pi samples, from Freesound (CC0); Made with Faderwood (CC0)",
+  "sounds": [
+   {
+    "pitch": 36,
+    "name": "Long Kick",
+    "file": "Trap/36 Long Kick.caf",
+    "from": "Faderwood own1_36"
+   },
+   {
+    "pitch": 37,
+    "name": "Rim",
+    "file": "Trap/37 Rim.caf",
+    "from": "Faderwood own0_37"
+   },
+   {
+    "pitch": 38,
+    "name": "Snare",
+    "file": "Trap/38 Snare.caf",
+    "from": "Faderwood own0_38"
+   },
+   {
+    "pitch": 39,
+    "name": "Clap",
+    "file": "Trap/39 Clap.caf",
+    "from": "Faderwood own1_39"
+   },
+   {
+    "pitch": 40,
+    "name": "Bright Snare",
+    "file": "Trap/40 Bright Snare.caf",
+    "from": "Sonic Pi elec_hi_snare"
+   },
+   {
+    "pitch": 41,
+    "name": "Low Tom",
+    "file": "Trap/41 Low Tom.caf",
+    "from": "Faderwood own1_41"
+   },
+   {
+    "pitch": 42,
+    "name": "Hat",
+    "file": "Trap/42 Hat.caf",
+    "choke": 1,
+    "from": "Sonic Pi hat_gem"
+   },
+   {
+    "pitch": 43,
+    "name": "Kick 2",
+    "file": "Trap/43 Kick 2.caf",
+    "from": "Sonic Pi bd_pure"
+   },
+   {
+    "pitch": 44,
+    "name": "Hat 2",
+    "file": "Trap/44 Hat 2.caf",
+    "choke": 1,
+    "from": "Sonic Pi hat_yosh"
+   },
+   {
+    "pitch": 45,
+    "name": "Mid Tom",
+    "file": "Trap/45 Mid Tom.caf",
+    "from": "Faderwood own1_45"
+   },
+   {
+    "pitch": 46,
+    "name": "Open Hat",
+    "file": "Trap/46 Open Hat.caf",
+    "choke": 1,
+    "from": "Faderwood own0_46"
+   },
+   {
+    "pitch": 47,
+    "name": "Cowbell",
+    "file": "Trap/47 Cowbell.caf",
+    "from": "Faderwood own0_56"
+   },
+   {
+    "pitch": 48,
+    "name": "High Tom",
+    "file": "Trap/48 High Tom.caf",
+    "from": "Faderwood own1_48"
+   },
+   {
+    "pitch": 49,
+    "name": "Crash",
+    "file": "Trap/49 Crash.caf",
+    "from": "Faderwood own1_49"
+   },
+   {
+    "pitch": 50,
+    "name": "Till",
+    "file": "Trap/50 Till.caf",
+    "from": "Sonic Pi perc_till"
+   },
+   {
+    "pitch": 51,
+    "name": "Clave",
+    "file": "Trap/51 Clave.caf",
+    "from": "Faderwood own0_75"
+   }
+  ]
+ },
+ {
+  "name": "Studio Drums",
+  "credit": "Virtuosity Drums, Versilian Studios (CC0)",
+  "sounds": [
+   {
+    "pitch": 36,
+    "name": "Kick",
+    "file": "Studio Drums/36 Kick.caf",
+    "from": "Virtuosity Drums mid_kick_snon_vl4_rr1"
+   },
+   {
+    "pitch": 37,
+    "name": "Cross Stick",
+    "file": "Studio Drums/37 Cross Stick.caf",
+    "from": "Virtuosity Drums mid_snare_crossstick_vl15"
+   },
+   {
+    "pitch": 38,
+    "name": "Snare",
+    "file": "Studio Drums/38 Snare.caf",
+    "from": "Virtuosity Drums mid_snare_center_vl15"
+   },
+   {
+    "pitch": 39,
+    "name": "Rimshot",
+    "file": "Studio Drums/39 Rimshot.caf",
+    "from": "Virtuosity Drums mid_snare_rimshot_vl12"
+   },
+   {
+    "pitch": 40,
+    "name": "Snare Edge",
+    "file": "Studio Drums/40 Snare Edge.caf",
+    "from": "Virtuosity Drums mid_snare_offcenter_vl15"
+   },
+   {
+    "pitch": 41,
+    "name": "Low Tom",
+    "file": "Studio Drums/41 Low Tom.caf",
+    "from": "Virtuosity Drums mid_ltom_center_vl14"
+   },
+   {
+    "pitch": 42,
+    "name": "Hat",
+    "file": "Studio Drums/42 Hat.caf",
+    "choke": 1,
+    "from": "Virtuosity Drums mid_hh_closed_vl4_rr1"
+   },
+   {
+    "pitch": 43,
+    "name": "Muted Tom",
+    "file": "Studio Drums/43 Muted Tom.caf",
+    "from": "Virtuosity Drums mid_ltom_muted_vl14"
+   },
+   {
+    "pitch": 44,
+    "name": "Pedal Hat",
+    "file": "Studio Drums/44 Pedal Hat.caf",
+    "choke": 1,
+    "from": "Virtuosity Drums mid_hh_pedal_vl3_rr1"
+   },
+   {
+    "pitch": 45,
+    "name": "High Tom",
+    "file": "Studio Drums/45 High Tom.caf",
+    "from": "Virtuosity Drums mid_htom_center_vl14"
+   },
+   {
+    "pitch": 46,
+    "name": "Open Hat",
+    "file": "Studio Drums/46 Open Hat.caf",
+    "choke": 1,
+    "from": "Virtuosity Drums mid_hh_open_vl4_rr1"
+   },
+   {
+    "pitch": 47,
+    "name": "Half Open Hat",
+    "file": "Studio Drums/47 Half Open Hat.caf",
+    "choke": 1,
+    "from": "Virtuosity Drums mid_hh_half_vl4_rr1"
+   },
+   {
+    "pitch": 48,
+    "name": "High Tom Edge",
+    "file": "Studio Drums/48 High Tom Edge.caf",
+    "from": "Virtuosity Drums mid_htom_offcenter_vl14"
+   },
+   {
+    "pitch": 49,
+    "name": "Crash",
+    "file": "Studio Drums/49 Crash.caf",
+    "from": "Virtuosity Drums mid_crash_crash_vl3_rr1"
+   },
+   {
+    "pitch": 50,
+    "name": "Ride Bell",
+    "file": "Studio Drums/50 Ride Bell.caf",
+    "from": "Virtuosity Drums mid_ride_bell_vl3_rr1"
+   },
+   {
+    "pitch": 51,
+    "name": "Ride",
+    "file": "Studio Drums/51 Ride.caf",
+    "from": "Virtuosity Drums mid_ride_ride_vl3_rr1"
+   }
+  ]
+ },
+ {
+  "name": "Garage Kit",
+  "credit": "Sonic Pi samples, from Freesound (CC0)",
+  "sounds": [
+   {
+    "pitch": 36,
+    "name": "Kick",
+    "file": "Garage Kit/36 Kick.caf",
+    "from": "Sonic Pi drum_bass_hard"
+   },
+   {
+    "pitch": 37,
+    "name": "Cowbell",
+    "file": "Garage Kit/37 Cowbell.caf",
+    "from": "Sonic Pi drum_cowbell"
+   },
+   {
+    "pitch": 38,
+    "name": "Snare",
+    "file": "Garage Kit/38 Snare.caf",
+    "from": "Sonic Pi drum_snare_hard"
+   },
+   {
+    "pitch": 39,
+    "name": "Soft Kick",
+    "file": "Garage Kit/39 Soft Kick.caf",
+    "from": "Sonic Pi drum_bass_soft"
+   },
+   {
+    "pitch": 40,
+    "name": "Soft Snare",
+    "file": "Garage Kit/40 Soft Snare.caf",
+    "from": "Sonic Pi drum_snare_soft"
+   },
+   {
+    "pitch": 41,
+    "name": "Low Tom",
+    "file": "Garage Kit/41 Low Tom.caf",
+    "from": "Sonic Pi drum_tom_lo_hard"
+   },
+   {
+    "pitch": 42,
+    "name": "Hat",
+    "file": "Garage Kit/42 Hat.caf",
+    "choke": 1,
+    "from": "Sonic Pi drum_cymbal_closed"
+   },
+   {
+    "pitch": 43,
+    "name": "Soft Low Tom",
+    "file": "Garage Kit/43 Soft Low Tom.caf",
+    "from": "Sonic Pi drum_tom_lo_soft"
+   },
+   {
+    "pitch": 44,
+    "name": "Pedal Hat",
+    "file": "Garage Kit/44 Pedal Hat.caf",
+    "choke": 1,
+    "from": "Sonic Pi drum_cymbal_pedal"
+   },
+   {
+    "pitch": 45,
+    "name": "Mid Tom",
+    "file": "Garage Kit/45 Mid Tom.caf",
+    "from": "Sonic Pi drum_tom_mid_hard"
+   },
+   {
+    "pitch": 46,
+    "name": "Open Hat",
+    "file": "Garage Kit/46 Open Hat.caf",
+    "choke": 1,
+    "from": "Sonic Pi drum_cymbal_open"
+   },
+   {
+    "pitch": 47,
+    "name": "Soft Mid Tom",
+    "file": "Garage Kit/47 Soft Mid Tom.caf",
+    "from": "Sonic Pi drum_tom_mid_soft"
+   },
+   {
+    "pitch": 48,
+    "name": "High Tom",
+    "file": "Garage Kit/48 High Tom.caf",
+    "from": "Sonic Pi drum_tom_hi_hard"
+   },
+   {
+    "pitch": 49,
+    "name": "Crash",
+    "file": "Garage Kit/49 Crash.caf",
+    "from": "Sonic Pi drum_cymbal_hard"
+   },
+   {
+    "pitch": 50,
+    "name": "Soft High Tom",
+    "file": "Garage Kit/50 Soft High Tom.caf",
+    "from": "Sonic Pi drum_tom_hi_soft"
+   },
+   {
+    "pitch": 51,
+    "name": "Splash",
+    "file": "Garage Kit/51 Splash.caf",
+    "from": "Sonic Pi drum_splash_hard"
+   }
+  ]
+ },
+ {
+  "name": "Latin Percussion",
+  "credit": "Virtuosity Drums, Versilian Studios (CC0); VSCO 2 Community Edition, Versilian Studios (CC0)",
+  "sounds": [
+   {
+    "pitch": 36,
+    "name": "Tumba",
+    "file": "Latin Percussion/36 Tumba.caf",
+    "from": "Virtuosity Drums Tumba_24_HitN_101_127_rr1_Close"
+   },
+   {
+    "pitch": 37,
+    "name": "Claves",
+    "file": "Latin Percussion/37 Claves.caf",
+    "from": "Virtuosity Drums Claves1_Hit_v3_rr1_Close"
+   },
+   {
+    "pitch": 38,
+    "name": "Conga",
+    "file": "Latin Percussion/38 Conga.caf",
+    "from": "Virtuosity Drums Conga_22_HitN_101_127_rr1_Close"
+   },
+   {
+    "pitch": 39,
+    "name": "Quinto",
+    "file": "Latin Percussion/39 Quinto.caf",
+    "from": "VSCO 2 CE Quinto-HitN_v3_rr1_Sum"
+   },
+   {
+    "pitch": 40,
+    "name": "Muted Conga",
+    "file": "Latin Percussion/40 Muted Conga.caf",
+    "from": "Virtuosity Drums Conga_17_HitHM1_71_127_rr1_Close"
+   },
+   {
+    "pitch": 41,
+    "name": "Low Bongo",
+    "file": "Latin Percussion/41 Low Bongo.caf",
+    "from": "Virtuosity Drums BongoL_Hit1_v3_rr1_Close"
+   },
+   {
+    "pitch": 42,
+    "name": "Shaker Down",
+    "file": "Latin Percussion/42 Shaker Down.caf",
+    "from": "Virtuosity Drums LShaker_Shake1D_rr1_Close"
+   },
+   {
+    "pitch": 43,
+    "name": "High Bongo",
+    "file": "Latin Percussion/43 High Bongo.caf",
+    "from": "Virtuosity Drums BongoH_Hit1_v3_rr1_Close"
+   },
+   {
+    "pitch": 44,
+    "name": "Shaker Up",
+    "file": "Latin Percussion/44 Shaker Up.caf",
+    "from": "Virtuosity Drums LShaker_Shake1U_rr1_Close"
+   },
+   {
+    "pitch": 45,
+    "name": "Short Guiro",
+    "file": "Latin Percussion/45 Short Guiro.caf",
+    "from": "Virtuosity Drums Guiro_Fast_rr1_Close"
+   },
+   {
+    "pitch": 46,
+    "name": "Cabasa",
+    "file": "Latin Percussion/46 Cabasa.caf",
+    "from": "Virtuosity Drums Cabasa1_Rub_v2_rr1_Close"
+   },
+   {
+    "pitch": 47,
+    "name": "Tambourine",
+    "file": "Latin Percussion/47 Tambourine.caf",
+    "from": "Virtuosity Drums Tamb1_Shake_rr1_Close"
+   },
+   {
+    "pitch": 48,
+    "name": "Low Agogo",
+    "file": "Latin Percussion/48 Low Agogo.caf",
+    "from": "Virtuosity Drums Agogo_Low_v2_rr1_Close"
+   },
+   {
+    "pitch": 49,
+    "name": "Vibraslap",
+    "file": "Latin Percussion/49 Vibraslap.caf",
+    "from": "Virtuosity Drums Vibraslap1_1_Hit_71_127_rr1_Close"
+   },
+   {
+    "pitch": 50,
+    "name": "High Agogo",
+    "file": "Latin Percussion/50 High Agogo.caf",
+    "from": "Virtuosity Drums Agogo_High_v2_rr1_Close"
+   },
+   {
+    "pitch": 51,
+    "name": "Cowbell",
+    "file": "Latin Percussion/51 Cowbell.caf",
+    "from": "Virtuosity Drums Cowbell1_Normal_v3_rr1_Close"
+   }
+  ]
+ },
+ {
+  "name": "Tabla",
+  "credit": "Sonic Pi samples, from Freesound (CC0)",
+  "sounds": [
+   {
+    "pitch": 36,
+    "name": "Ghe",
+    "file": "Tabla/36 Ghe.caf",
+    "from": "Sonic Pi tabla_ghe6"
+   },
+   {
+    "pitch": 37,
+    "name": "Te",
+    "file": "Tabla/37 Te.caf",
+    "from": "Sonic Pi tabla_te1"
+   },
+   {
+    "pitch": 38,
+    "name": "Na",
+    "file": "Tabla/38 Na.caf",
+    "from": "Sonic Pi tabla_na"
+   },
+   {
+    "pitch": 39,
+    "name": "Na Short",
+    "file": "Tabla/39 Na Short.caf",
+    "from": "Sonic Pi tabla_na_s"
+   },
+   {
+    "pitch": 40,
+    "name": "Na Open",
+    "file": "Tabla/40 Na Open.caf",
+    "from": "Sonic Pi tabla_na_o"
+   },
+   {
+    "pitch": 41,
+    "name": "Ghe Low",
+    "file": "Tabla/41 Ghe Low.caf",
+    "from": "Sonic Pi tabla_ghe7"
+   },
+   {
+    "pitch": 42,
+    "name": "Te Ne",
+    "file": "Tabla/42 Te Ne.caf",
+    "from": "Sonic Pi tabla_te_ne"
+   },
+   {
+    "pitch": 43,
+    "name": "Ghe Bend",
+    "file": "Tabla/43 Ghe Bend.caf",
+    "from": "Sonic Pi tabla_ghe5"
+   },
+   {
+    "pitch": 44,
+    "name": "Te Muted",
+    "file": "Tabla/44 Te Muted.caf",
+    "from": "Sonic Pi tabla_te_m"
+   },
+   {
+    "pitch": 45,
+    "name": "Tun",
+    "file": "Tabla/45 Tun.caf",
+    "from": "Sonic Pi tabla_tun1"
+   },
+   {
+    "pitch": 46,
+    "name": "Tas",
+    "file": "Tabla/46 Tas.caf",
+    "from": "Sonic Pi tabla_tas1"
+   },
+   {
+    "pitch": 47,
+    "name": "Tun Mid",
+    "file": "Tabla/47 Tun Mid.caf",
+    "from": "Sonic Pi tabla_tun2"
+   },
+   {
+    "pitch": 48,
+    "name": "Tun High",
+    "file": "Tabla/48 Tun High.caf",
+    "from": "Sonic Pi tabla_tun3"
+   },
+   {
+    "pitch": 49,
+    "name": "Tas Long",
+    "file": "Tabla/49 Tas Long.caf",
+    "from": "Sonic Pi tabla_tas2"
+   },
+   {
+    "pitch": 50,
+    "name": "Re",
+    "file": "Tabla/50 Re.caf",
+    "from": "Sonic Pi tabla_re"
+   },
+   {
+    "pitch": 51,
+    "name": "Dhec",
+    "file": "Tabla/51 Dhec.caf",
+    "from": "Sonic Pi tabla_dhec"
+   }
+  ]
+ },
+ {
+  "name": "Orchestral Hits",
+  "credit": "Virtuosity Drums, Versilian Studios (CC0); VSCO 2 Community Edition, Versilian Studios (CC0)",
+  "sounds": [
+   {
+    "pitch": 36,
+    "name": "Bass Drum",
+    "file": "Orchestral Hits/36 Bass Drum.caf",
+    "from": "VSCO 2 CE BDrumNewhit_v4_rr1_Sum"
+   },
+   {
+    "pitch": 37,
+    "name": "Muted Triangle",
+    "file": "Orchestral Hits/37 Muted Triangle.caf",
+    "from": "VSCO 2 CE Triangle6-HitM_v2_rr1_Sum"
+   },
+   {
+    "pitch": 38,
+    "name": "Snare",
+    "file": "Orchestral Hits/38 Snare.caf",
+    "from": "VSCO 2 CE Snare2-HitNS_v6_rr1_Sum"
+   },
+   {
+    "pitch": 39,
+    "name": "Anvil",
+    "file": "Orchestral Hits/39 Anvil.caf",
+    "from": "VSCO 2 CE Anvil_Hit1_v3_Sum"
+   },
+   {
+    "pitch": 40,
+    "name": "Gong",
+    "file": "Orchestral Hits/40 Gong.caf",
+    "from": "VSCO 2 CE gongHit_f"
+   },
+   {
+    "pitch": 41,
+    "name": "Low Timpani",
+    "file": "Orchestral Hits/41 Low Timpani.caf",
+    "from": "VSCO 2 CE Timpani1_Hit_v3_rr1_Sum"
+   },
+   {
+    "pitch": 42,
+    "name": "Triangle",
+    "file": "Orchestral Hits/42 Triangle.caf",
+    "from": "VSCO 2 CE Triangle6-Hit_v2_rr1_Sum"
+   },
+   {
+    "pitch": 43,
+    "name": "Mid Timpani",
+    "file": "Orchestral Hits/43 Mid Timpani.caf",
+    "from": "VSCO 2 CE Timpani3_Hit_v4_rr1_Sum"
+   },
+   {
+    "pitch": 44,
+    "name": "Tambourine",
+    "file": "Orchestral Hits/44 Tambourine.caf",
+    "from": "VSCO 2 CE Tamb1-Hit_v2_rr1_Sum"
+   },
+   {
+    "pitch": 45,
+    "name": "High Timpani",
+    "file": "Orchestral Hits/45 High Timpani.caf",
+    "from": "VSCO 2 CE Timpani5_Hit_v4_rr1_Sum"
+   },
+   {
+    "pitch": 46,
+    "name": "Sleigh Bells",
+    "file": "Orchestral Hits/46 Sleigh Bells.caf",
+    "from": "Virtuosity Drums Sleighbells_Hit_rr1_Close"
+   },
+   {
+    "pitch": 47,
+    "name": "Brake Drum",
+    "file": "Orchestral Hits/47 Brake Drum.caf",
+    "from": "VSCO 2 CE BrakeDrum1_Hammer_v3_Sum"
+   },
+   {
+    "pitch": 48,
+    "name": "Low Log Drum",
+    "file": "Orchestral Hits/48 Low Log Drum.caf",
+    "from": "VSCO 2 CE LogDrumLo_MedM_v3_rr1_Sum"
+   },
+   {
+    "pitch": 49,
+    "name": "Crash",
+    "file": "Orchestral Hits/49 Crash.caf",
+    "from": "VSCO 2 CE cymbal-crash1_ff_rr1"
+   },
+   {
+    "pitch": 50,
+    "name": "High Log Drum",
+    "file": "Orchestral Hits/50 High Log Drum.caf",
+    "from": "VSCO 2 CE LogDrumHi_MedM_v3_rr1_Sum"
+   },
+   {
+    "pitch": 51,
+    "name": "Bell Tree",
+    "file": "Orchestral Hits/51 Bell Tree.caf",
+    "from": "VSCO 2 CE BellTree_Stroke1_v1_Sum"
+   }
+  ]
+ },
+ {
+  "name": "Glitch and FX",
+  "credit": "Sonic Pi samples, from Freesound (CC0)",
+  "sounds": [
+   {
+    "pitch": 36,
+    "name": "Hollow Kick",
+    "file": "Glitch and FX/36 Hollow Kick.caf",
+    "from": "Sonic Pi elec_hollow_kick"
+   },
+   {
+    "pitch": 37,
+    "name": "Tick",
+    "file": "Glitch and FX/37 Tick.caf",
+    "from": "Sonic Pi elec_tick"
+   },
+   {
+    "pitch": 38,
+    "name": "Noise Snare",
+    "file": "Glitch and FX/38 Noise Snare.caf",
+    "from": "Sonic Pi elec_filt_snare"
+   },
+   {
+    "pitch": 39,
+    "name": "Pop",
+    "file": "Glitch and FX/39 Pop.caf",
+    "from": "Sonic Pi elec_pop"
+   },
+   {
+    "pitch": 40,
+    "name": "Long Snare",
+    "file": "Glitch and FX/40 Long Snare.caf",
+    "from": "Sonic Pi elec_lo_snare"
+   },
+   {
+    "pitch": 41,
+    "name": "Blup",
+    "file": "Glitch and FX/41 Blup.caf",
+    "from": "Sonic Pi elec_blup"
+   },
+   {
+    "pitch": 42,
+    "name": "Zap Hat",
+    "file": "Glitch and FX/42 Zap Hat.caf",
+    "from": "Sonic Pi hat_zap"
+   },
+   {
+    "pitch": 43,
+    "name": "Glitch Bass",
+    "file": "Glitch and FX/43 Glitch Bass.caf",
+    "from": "Sonic Pi glitch_bass_g"
+   },
+   {
+    "pitch": 44,
+    "name": "Noise Hat",
+    "file": "Glitch and FX/44 Noise Hat.caf",
+    "from": "Sonic Pi hat_noiz"
+   },
+   {
+    "pitch": 45,
+    "name": "Twang",
+    "file": "Glitch and FX/45 Twang.caf",
+    "from": "Sonic Pi elec_twang"
+   },
+   {
+    "pitch": 46,
+    "name": "Swoosh",
+    "file": "Glitch and FX/46 Swoosh.caf",
+    "from": "Sonic Pi perc_swoosh"
+   },
+   {
+    "pitch": 47,
+    "name": "Robot",
+    "file": "Glitch and FX/47 Robot.caf",
+    "from": "Sonic Pi glitch_robot1"
+   },
+   {
+    "pitch": 48,
+    "name": "Chime",
+    "file": "Glitch and FX/48 Chime.caf",
+    "from": "Sonic Pi elec_chime"
+   },
+   {
+    "pitch": 49,
+    "name": "Boom",
+    "file": "Glitch and FX/49 Boom.caf",
+    "from": "Sonic Pi misc_cineboom"
+   },
+   {
+    "pitch": 50,
+    "name": "Robot 2",
+    "file": "Glitch and FX/50 Robot 2.caf",
+    "from": "Sonic Pi glitch_robot2"
+   },
+   {
+    "pitch": 51,
+    "name": "Bell",
+    "file": "Glitch and FX/51 Bell.caf",
+    "from": "Sonic Pi perc_bell"
+   }
+  ]
+ }
+]

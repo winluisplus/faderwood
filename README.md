@@ -18,10 +18,12 @@ play the pieces back as a beat.
 
 - **Record straight into a pad.** Hold it while you sing and let go to stop. The silence around
   your sound is trimmed for you.
+- **Start with ten sample packs.** House, techno, boom bap, trap, studio drums, Latin percussion,
+  tabla and more: 160 sounds that come with the app, ready on the pads.
 - **Chop it.** Spread one recording over the pads, at each hit or in equal parts.
 - **Play it your way.** Use your controller's pads or keys, the mouse, or the computer keyboard.
   One sample can also be spread over a whole keyboard and played as a melody.
-- **Roll it.** Turn on note repeat and hold a pad for hi-hat rolls and stutters, always in time
+- **Roll it.** Turn on note repeat and hold a pad or drum for hi-hat rolls and stutters, always in time
   with the song.
 - **Make it yours.** Trim, reverse, loop and tune each pad, and let pads cut each other off.
 - **Build the beat.** Record your playing, or fill in a step grid with a row for each pad.
@@ -145,7 +147,7 @@ Keys work too: every sixteen keys from C2 play pads 1 to 16.
 - **Play on Keys** puts a sample on a new track, where every key plays it at its own pitch.
 - **Hold** stops when you let go, **Loop** repeats until you do, and pads in the same **Choke**
   group cut each other off.
-- **Repeat** (or the **N** key) plays a held pad again and again, from 1/4 notes to 1/32 triplets.
+- **Repeat** (or the **N** key) plays a held pad or drum again and again, from 1/4 notes to 1/32 triplets.
   You can change the speed while you hold it, and recorded repeats land exactly on the grid.
 - **New Pattern** makes a step grid with a row for each pad.
 
@@ -207,13 +209,17 @@ changes.
 
 ## Free sounds
 
+Ten sample packs come with the app, under **Sample packs** in the Library. Every sound in them is in
+the public domain, so you can use them in any song: see [where they come from](Support/Packs/README.md).
+More instruments are a click away under **Free downloads**:
+
 | Library | Licence |
 |---|---|
 | [VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE), Versilian Studios | CC0 |
 | [Virtuosity Drums](https://github.com/sfzinstruments/virtuosity_drums), Versilian Studios | CC0 |
 | [Salamander Grand Piano](https://github.com/sfzinstruments/SalamanderGrandPiano), Alexander Holm, retuned by Markus Fiedler | CC BY 3.0 |
 
-They are downloaded one instrument at a time from the Library and are not part of this
+These are downloaded one instrument at a time from the Library and are not part of this
 repository. [GeneralUser GS](https://www.schristiancollins.com) is another good free set:
 download it from its author, then add it with the + button in the Library.
 
