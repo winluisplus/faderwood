@@ -38,12 +38,15 @@ final class PianoRollView: StudioView {
         }
         g.restoreGState()
         var line = studio.grid > 0 ? studio.grid : 240; while CGFloat(line) * span.pointsPerTick < 8 { line *= 2 }
-        let bar = studio.project.ticksPerBar, beat = studio.project.ticksPerBeat
-        var k = tick(keys) / line * line
-        while x(k) < bounds.width { if x(k) >= keys {
-            (k % bar == 0 ? Theme.barLine.withAlphaComponent(0.3) : k % beat == 0 ? Theme.barLine : Theme.hairline).setFill(); NSRect(x: x(k).rounded(), y: 0, width: 1, height: bounds.height).fill()
-            if k % beat == 0, k % bar == 0 || CGFloat(beat) * span.pointsPerTick > 44 { label(k % bar == 0 ? "\(k / bar + 1)" : "\(k / bar + 1).\(k % bar / beat + 1)", NSRect(x: x(k) + 4, y: 1, width: 50, height: 14), Theme.secondary, Theme.nsValue) }
-        }; k += line }
+        var b = studio.project.bar(at: tick(keys))
+        while x(b.start) < bounds.width {
+            for k in stride(from: b.start, to: b.end, by: line) where x(k) >= keys && x(k) < bounds.width {
+                let n = k - b.start, onBeat = n % b.beat == 0
+                (n == 0 ? Theme.barLine.withAlphaComponent(0.3) : onBeat ? Theme.barLine : Theme.hairline).setFill(); NSRect(x: x(k).rounded(), y: 0, width: 1, height: bounds.height).fill()
+                if onBeat, n == 0 || CGFloat(b.beat) * span.pointsPerTick > 44 { label(n == 0 ? "\(b.index + 1)" : "\(b.index + 1).\(n / b.beat + 1)", NSRect(x: x(k) + 4, y: 1, width: 50, height: 14), Theme.secondary, Theme.nsValue) }
+            }
+            b = studio.project.bar(at: b.end)
+        }
         // Outside the clip nothing plays.
         Theme.well.withAlphaComponent(0.6).setFill()
         let end = c.start + min(c.loopLength ?? c.length, c.length)
@@ -85,8 +88,7 @@ final class PianoRollView: StudioView {
     private func change(_ name: String, _ key: String?, _ f: @escaping (inout [Note]) -> Void) { guard let id = studio.openClip else { return }; studio.edit(name, key: key) { $0.withClip(id) { $0.editNotes(f) } } }
     private func audition(_ p: Int, _ on: Bool) { if let t = clip.flatMap({ studio.project.track(ofClip: $0.id) }) { studio.engine.send(on ? .noteOn(channel: 0, pitch: p, velocity: 90) : .noteOff(channel: 0, pitch: p), to: t.id) } }
     private func grid(_ t: Int, _ e: NSEvent, floor: Bool = false) -> Int {
-        let g = e.modifierFlags.contains(.control) ? 0 : studio.grid; guard g > 0 else { return t }
-        return floor ? t / g * g : Int((Double(t) / Double(g)).rounded()) * g
+        let g = e.modifierFlags.contains(.control) ? 0 : studio.grid; return studio.project.snapped(t, to: g, down: floor)
     }
     private var sounding: Int? { didSet { if let o = oldValue, o != sounding { audition(o, false) }; if let n = sounding, n != oldValue { audition(n, true) } } }
 
@@ -239,22 +241,22 @@ struct AudioClipPanel: View {
     @FocusState private var editing: Bool
     private func set(_ name: String, _ f: @escaping (inout AudioContent) -> Void) { studio.edit(name, key: "audio" + name) { $0.withClip(clip.id) { c in if case .audio(var a) = c.content { f(&a); c.content = .audio(a) } } } }
     /// The tempo the recording was played at, if it now fits the project.
-    private var clipTempo: Double { audio.stretch * studio.project.tempo }
+    private var clipTempo: Double { audio.stretch * studio.project.tempo(at: clip.start) }
     private func show() { tempo = String(format: "%.2f", clipTempo).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression) }
-    private func commit() { if let v = Double(tempo.replacingOccurrences(of: ",", with: ".")), v > 0, abs(v - clipTempo) > 0.005 { studio.stretch(clip.id, to: v / studio.project.tempo); studio.endEdit() }; show(); editing = false }
+    private func commit() { if let v = Double(tempo.replacingOccurrences(of: ",", with: ".")), v > 0, abs(v - clipTempo) > 0.005 { studio.stretch(clip.id, to: v / studio.project.tempo(at: clip.start)); studio.endEdit() }; show(); editing = false }
     private func reset() {
-        studio.edit("Reset Pitch and Time") { p in p.stretchClip(clip.id, to: 1); p.withClip(clip.id) { c in if case .audio(var a) = c.content { a.transpose = 0; a.cents = 0; a.followsTempo = false; c.content = .audio(a) } } }
+        studio.edit("Reset Pitch and Time") { p in p.stretchClip(clip.id, to: 1); p.setFollowsTempo(clip.id, false); p.withClip(clip.id) { c in if case .audio(var a) = c.content { a.transpose = 0; a.cents = 0; c.content = .audio(a) } } }
     }
     var body: some View {
-        let seconds = Double(clip.length) * studio.project.samplesPerTick / sampleRate, half = max(seconds / 2, 0.01)
+        let seconds = studio.project.duration(clip) / sampleRate, half = max(seconds / 2, 0.01)
         PanelHeader(title: clip.name) {
-            if studio.engine.isPreparing(audio) { ProgressView().controlSize(.mini); Text("Processing…").font(Theme.caption).foregroundStyle(Theme.secondary.ui) }
+            if studio.engine.isPreparing(clip, in: studio.project) { ProgressView().controlSize(.mini); Text("Processing…").font(Theme.caption).foregroundStyle(Theme.secondary.ui) }
             Spacer()
             HStack(spacing: 5) {
                 Text("Clip tempo").foregroundStyle(Theme.secondary.ui).fixedSize()
                 TextField("Clip tempo", text: $tempo).textFieldStyle(.roundedBorder).labelsHidden().frame(width: 58).focused($editing).onSubmit(commit).onChange(of: editing) { if !$0 { commit() } }.onAppear(perform: show).onChange(of: clipTempo) { _ in show() }
             }.help("Type the tempo this was recorded at, and the clip stretches to fit the project")
-            Toggle("Follow tempo", isOn: Binding(get: { audio.followsTempo }, set: { v in set("Follow Tempo") { $0.followsTempo = v }; studio.endEdit() })).fixedSize().help("Stretch this clip when the project’s tempo changes, so it stays on the beat")
+            Toggle("Follow tempo", isOn: Binding(get: { audio.followsTempo }, set: { v in studio.edit("Follow Tempo") { $0.setFollowsTempo(clip.id, v) } })).fixedSize().help("Stretch this clip wherever the tempo changes, so it stays on the beat")
             Button("Reset") { reset() }.disabled(!audio.isProcessed && !audio.followsTempo).help("Back to the original pitch and length")
             Text(String(format: "%.2f s", seconds)).font(Theme.value).foregroundStyle(Theme.secondary.ui).fixedSize(); Button("Make Instrument") { studio.makeSampler(from: clip) }
         }
@@ -269,9 +271,10 @@ struct AudioClipPanel: View {
             }.frame(width: 214)
             Canvas { g, s in
                 guard let w = studio.waveform(audio.file) else { return }
-                let whole = Double(clip.length) * studio.project.samplesPerTick, gain = pow(10, audio.gain / 20); var p = Path()
+                let whole = studio.project.duration(clip), begin = studio.project.exactSamples(Double(clip.start)), pieces = studio.project.audioPieces(clip), gain = pow(10, audio.gain / 20); var p = Path()
                 for x in stride(from: 0, to: s.width, by: 1) {
-                    let at = whole * x / s.width, i = Int((at / audio.stretch + Double(audio.offset)) / 256), j = max(i + 1, Int(((at + whole / s.width) / audio.stretch + Double(audio.offset)) / 256)); guard i < w.count else { break }
+                    let at = whole * x / s.width, k = pieces.last { Double($0.start) <= begin + at + 0.5 } ?? pieces.first; guard let k else { break }
+                    let i = Int(k.recorded(at: begin + at) / 256), j = max(i + 1, Int(k.recorded(at: begin + at + whole / s.width) / 256)); guard i >= 0, i < w.count else { continue }
                     var v = Double(w[i..<min(j, w.count)].max() ?? 0) * gain
                     if audio.fadeIn > 0 { v *= min(at / (audio.fadeIn * sampleRate), 1) }; if audio.fadeOut > 0 { v *= min((whole - at) / (audio.fadeOut * sampleRate), 1) }
                     let h = max(min(v, 1) * s.height / 2, 0.5); p.move(to: CGPoint(x: x, y: s.height / 2 - h)); p.addLine(to: CGPoint(x: x, y: s.height / 2 + h))

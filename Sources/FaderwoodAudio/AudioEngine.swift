@@ -81,7 +81,7 @@ import FaderwoodDSP
     // MARK: Transport
 
     public func play(from tick: Int, countInBars: Int = 0) {
-        playedFrom = project.samples(tick); countIn = project.samples(countInBars * project.ticksPerBar)
+        playedFrom = project.samples(tick); countIn = Int64((Double(countInBars * project.bar(at: tick).length) * project.samplesPerTick(at: tick)).rounded())
         ov_play(raw, playedFrom, countIn)
     }
     public func stop() { ov_stop(raw) }
@@ -142,11 +142,13 @@ import FaderwoodDSP
         return stretched[k] ?? stretched.first { $0.key.file == k.file && $0.key.stretch == k.stretch }?.value ?? (k.stretch == 10_000_000 ? sources[a.file] : nil)
     }
     public func isPreparing(_ a: AudioContent) -> Bool { a.isProcessed && !missingFiles.contains(a.file) && stretched[StretchKey(a)] == nil && !hasFailed(a) }
+    public func isPreparing(_ c: Clip, in p: Project) -> Bool { p.audioPieces(c).contains { isPreparing($0.content) } }
+    public func hasFailed(_ c: Clip, in p: Project) -> Bool { p.audioPieces(c).contains { hasFailed($0.content) } }
     public func hasFailed(_ a: AudioContent) -> Bool { a.isProcessed && failedStretch.contains(StretchKey(a)) }
 
     private func prepareAudio(_ p: Project) {
         var wanted: Set<StretchKey> = []
-        for t in p.tracks { for case .audio(let a) in t.clips.map(\.content) where a.isProcessed { wanted.insert(StretchKey(a)) } }
+        for t in p.tracks { for c in t.clips where c.isAudio { for k in p.audioPieces(c) where k.content.isProcessed { wanted.insert(StretchKey(k.content)) } } }
         for k in wanted where stretched[k] == nil && !failedStretch.contains(k) {
             guard let o = source(k.file) else { continue }
             let u = Stretcher.location(k, of: o.url, in: cache)
@@ -184,7 +186,7 @@ import FaderwoodDSP
     }
     /// Waits until every clip in the project has its processed audio.
     func finishPreparing(_ p: Project) async throws {
-        let all = p.tracks.flatMap(\.clips).compactMap { c -> AudioContent? in if case .audio(let a) = c.content { return a } else { return nil } }
+        let all = p.tracks.flatMap(\.clips).flatMap { p.audioPieces($0).map(\.content) }
         while all.contains(where: isPreparing) { try await Task.sleep(nanoseconds: 30_000_000) }
         if all.contains(where: hasFailed) { throw AudioError.export("The pitch or time of a clip couldn’t be changed. Check that the disk has free space.") }
     }
@@ -243,12 +245,9 @@ import FaderwoodDSP
         var jobs: [(AudioSource, Int64, Int64)] = []
         func want(_ from: Int64, _ to: Int64) {
             for t in project.tracks { for c in t.clips {
-                guard case .audio(let a) = c.content, let s = heard(a) else { continue }
-                let start = project.samples(c.start), end = project.samples(c.end)
-                guard start < to, end > from else { continue }
-                let offset = Int64((Double(a.offset) * a.stretch).rounded())
-                if c.loopLength != nil { jobs.append((s, offset, min(Int64(s.frames), project.samples(c.loopLength!)))) }
-                else { jobs.append((s, offset + max(from - start, 0), min(to, end) - max(from, start))) }
+                for k in project.audioPieces(c) where k.start < to && k.start + k.length > from {
+                    if let s = heard(k.content) { jobs.append((s, k.offset + max(from - k.start, 0), min(to, k.start + k.length) - max(from, k.start))) }
+                }
             } }
         }
         want(now, now + ahead)

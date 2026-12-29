@@ -114,7 +114,7 @@ public struct NoteRecorder: Sendable {
             let s = max(k.start, 0), (_, pos) = clock.locate(s)
             var len = max(k.end - s, 1)
             if let end = clock.cycleEnd { len = min(len, max(end - pos, 1)) }
-            return Note(start: project.ticks(pos), length: max(project.ticks(len), 30), pitch: k.pitch, velocity: k.velocity)
+            return Note(start: project.ticks(pos), length: max(project.ticks(pos + len) - project.ticks(pos), 30), pitch: k.pitch, velocity: k.velocity)
         }
     }
 }

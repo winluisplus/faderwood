@@ -63,14 +63,14 @@ extension Studio {
     /// Adds to a plain MIDI clip that already covers the notes, otherwise makes a new clip on bar lines.
     static func add(_ notes: [Note], to id: UUID, in p: inout Project) {
         guard let first = notes.map(\.start).min(), let last = notes.map({ $0.start + $0.length }).max() else { return }
-        let bar = p.ticksPerBar
+        let from = p.bar(at: first), to = p.bar(at: last), end = last > to.start || to.start <= from.start ? to.end : to.start
         p.withChannel(id) { t in
             if let i = t.clips.firstIndex(where: { $0.loopLength == nil && !$0.isPattern && !$0.isAudio && $0.start <= first && $0.end > notes.map(\.start).max()! }) {
                 let s = t.clips[i].start
                 t.clips[i].editNotes { $0 += notes.map { var n = $0; n.start -= s; return n } }
             } else {
-                let s = first / bar * bar, e = (last + bar - 1) / bar * bar
-                t.clips.append(Clip(name: t.name, start: s, length: max(e - s, bar), content: .midi(notes.map { var n = $0; n.start -= s; return n })))
+                let s = from.start
+                t.clips.append(Clip(name: t.name, start: s, length: end - s, content: .midi(notes.map { var n = $0; n.start -= s; return n })))
             }
         }
     }
@@ -89,7 +89,7 @@ extension Studio {
                     for id in tracks {
                         guard let base = p.channel(id)?.name else { continue }
                         for piece in pieces {
-                            let c = Clip(name: name.replacingOccurrences(of: ".wav", with: ""), start: p.ticks(piece.position), length: max(p.ticks(piece.length), 1), content: .audio(AudioContent(file: name, offset: Int(piece.elapsed - began))))
+                            let c = Clip(name: name.replacingOccurrences(of: ".wav", with: ""), start: p.ticks(piece.position), length: max(p.ticks(piece.position + piece.length) - p.ticks(piece.position), 1), content: .audio(AudioContent(file: name, offset: Int(piece.elapsed - began))))
                             // The newest pass lands on the armed track; earlier passes go to muted tracks below it.
                             if piece.pass == pieces.last!.pass || clock.cycleEnd == nil { p.withChannel(id) { $0.clips.append(c) } }
                             else { let t = p.addTrack(.audio, name: "\(base) pass \(piece.pass + 1)", after: id); p.withChannel(t) { $0.muted = true; $0.clips = [c] } }

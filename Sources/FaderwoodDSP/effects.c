@@ -91,13 +91,13 @@ static void Chorus_process(ARGS) {
     }
 }
 
-// Delay: time in beats, feedback 0..0.95, tone Hz, mix, ping-pong
+// Delay: time in quarter notes, feedback 0..0.95, tone Hz, mix, ping-pong
 #define DELAY 262144
 typedef struct { OvNode base; int w; float time, lp[2], hp[2]; float buf[2][DELAY]; } Delay;
 RESET(Delay)
 static void Delay_process(ARGS) {
     UNUSED; Delay *e = (Delay *)b; const float *p = slot->params;
-    float want = ov_clamp((float)(p[0] * c->samplesPerBeat), 32, DELAY - 4); if (e->time <= 0) e->time = want;
+    float want = ov_clamp((float)(p[0] * c->samplesPerQuarter), 32, DELAY - 4); if (e->time <= 0) e->time = want;
     float k = 1 - expf(-6.2831853f * p[2] / SR), fb = ov_clamp(p[1], 0, 0.95f);
     for (int i = 0; i < n; i++) {
         e->time += (want - e->time) * 0.0004f;

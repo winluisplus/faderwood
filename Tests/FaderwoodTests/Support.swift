@@ -37,3 +37,8 @@ extension Array where Element == Float {
     /// Fundamental by counting upward zero crossings.
     var pitch: Double { var n = 0, a = -1, b = 0; for i in 1..<count where self[i - 1] < 0 && self[i] >= 0 { n += 1; if a < 0 { a = i }; b = i }; return n > 1 ? Double(n - 1) * 48_000 / Double(b - a) : 0 }
 }
+/// Waits for something to happen instead of guessing how long it takes. macOS can need a second to start its MIDI service.
+@MainActor func until(_ what: String, within limit: Double = 10, file: StaticString = #filePath, line: UInt = #line, _ done: () -> Bool) async throws {
+    let end = Date().addingTimeInterval(limit)
+    while !done() { if Date() > end { XCTFail("waited \(limit) s for \(what)", file: file, line: line); return }; try await Task.sleep(nanoseconds: 5_000_000) }
+}

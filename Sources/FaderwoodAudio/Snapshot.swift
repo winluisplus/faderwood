@@ -41,7 +41,6 @@ final class SnapshotBox {
     init(_ p: Project, slots: [UUID: Int], nodes: [UUID: RuntimeNode], audio: (AudioContent) -> AudioSource?, delays: DelayPlan, line: (String, Int) -> DelayLine?, options: Options = Options()) {
         raw = .allocate(capacity: 1); raw.initialize(to: OvSnapshot())
         var tracks: [OvTrack] = []
-        let quarter = sampleRate * 60 / p.tempo
         for t in p.channels {
             guard let slot = slots[t.id] else { continue }
             var o = OvTrack()
@@ -66,9 +65,7 @@ final class SnapshotBox {
             var fx: [OvSlot] = []
             for e in t.effects.prefix(Int(OV_MAX_FX)) {
                 guard let n = nodes[e.id] else { continue }
-                var v = e.values
-                if e.kind == .delay, !v.isEmpty { v[0] *= Double(p.beatUnit) / 4 }     // the engine counts metronome beats
-                keep.append(n); var s = slotFor(n, v); s.bypass = e.bypassed ? 1 : 0; fx.append(s)
+                keep.append(n); var s = slotFor(n, e.values); s.bypass = e.bypassed ? 1 : 0; fx.append(s)
             }
             withUnsafeMutableBytes(of: &o.fx) { raw in for (i, s) in fx.enumerated() { raw.storeBytes(of: s, toByteOffset: i * MemoryLayout<OvSlot>.stride, as: OvSlot.self) } }
             o.fxCount = Int32(fx.count)
@@ -76,16 +73,11 @@ final class SnapshotBox {
             var notes: [OvNote] = [], regions: [OvRegion] = []
             for c in t.clips where !c.muted {
                 if case .audio(let a) = c.content {
-                    guard let s = audio(a) else { continue }
-                    keep.append(s)
-                    for pass in c.passes {
-                        let whole = c.loopLength ?? c.length
-                        let from = max(pass, 0), to = min(pass + whole, c.length); guard to > from else { continue }
-                        let start = p.samples(c.start + from), length = p.samples(c.start + to) - start
-                        let seam = c.loopLength == nil ? 0 : 96.0 / sampleRate       // avoids a click where a loop repeats
-                        regions.append(OvRegion(start: start, length: length, offset: Int64((Double(a.offset) * a.stretch).rounded()) + p.samples(from - pass),
-                                                fadeIn: Int64((from == 0 ? a.fadeIn : seam) * sampleRate), fadeOut: Int64((to == c.length ? a.fadeOut : seam) * sampleRate),
-                                                gain: Float(pow(10, a.gain / 20)), source: s.raw))
+                    let fades = (Int64(a.fadeIn * sampleRate), Int64(a.fadeOut * sampleRate)), gain = Float(pow(10, a.gain / 20))
+                    for k in p.audioPieces(c) {
+                        guard let s = audio(k.content) else { continue }
+                        keep.append(s)
+                        regions.append(OvRegion(start: k.start, length: k.length, offset: k.offset, fadeIn: fades.0, fadeOut: fades.1, into: k.into, whole: k.whole, seamIn: k.seamIn, seamOut: k.seamOut, gain: gain, source: s.raw))
                     }
                 } else {
                     for n in c.soundingNotes {
@@ -110,7 +102,8 @@ final class SnapshotBox {
         raw.pointee.tracks = store(tracks); raw.pointee.trackCount = Int32(tracks.count)
         raw.pointee.cycleStart = p.samples(p.cycle.start); raw.pointee.cycleEnd = p.samples(p.cycle.end)
         raw.pointee.cycleOn = p.cycle.on && options.cycle ? 1 : 0
-        raw.pointee.samplesPerBeat = quarter * 4 / Double(p.beatUnit); raw.pointee.beatsPerBar = Int32(p.beatsPerBar)
+        let tempos = p.tempoSections.map { OvTempo(from: $0.from, anchor: $0.anchor, beat: $0.beat, quarter: $0.quarter, beatsPerBar: Int32($0.beatsPerBar)) }
+        raw.pointee.tempos = store(tempos); raw.pointee.tempoCount = Int32(tempos.count)
         raw.pointee.metronome = p.metronome && options.metronome ? 1 : 0; raw.pointee.metronomeLevel = 0.35
     }
     deinit { for f in free { f() }; raw.deallocate() }

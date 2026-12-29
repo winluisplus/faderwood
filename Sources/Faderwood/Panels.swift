@@ -34,24 +34,88 @@ private struct Display: View {
     @EnvironmentObject var studio: Studio
     @ObservedObject var live: Live
     @State private var tempo = ""
+    @State private var part = 0                   // where the playhead was when typing began
     @FocusState private var editing: Bool
+    private var here: Double { studio.project.tempo(at: live.tick) }
     var body: some View {
+        let bar = studio.project.bar(at: live.tick)
         HStack(spacing: Theme.pad) {
             VStack(alignment: .leading, spacing: 0) { Text(studio.project.positionText(live.tick)).font(Theme.display).foregroundStyle((studio.isRecording ? Theme.record : Theme.text).ui); Text("Position").font(Theme.caption).foregroundStyle(Theme.faint.ui) }.frame(width: 104, alignment: .leading)
             VStack(alignment: .leading, spacing: 0) {
                 TextField("Tempo", text: $tempo).textFieldStyle(.plain).font(Theme.display).foregroundStyle(Theme.text.ui).focused($editing).disabled(studio.isRecording)
-                    .onSubmit(commit).onChange(of: editing) { if !$0 { commit() } }.onAppear(perform: show).onChange(of: studio.project.tempo) { _ in show() }
+                    .onSubmit(commit).onChange(of: editing) { if $0 { part = live.tick } else { commit() } }.onAppear(perform: show).onChange(of: here) { _ in if !editing { show() } }
                 Text("Tempo").font(Theme.caption).foregroundStyle(Theme.faint.ui)
-            }.frame(width: 66).help("Beats per minute. Type a value from 30 to 300.")
+            }.frame(width: 66).help("Beats per minute at the playhead. Type a value from 30 to 300.")
             VStack(alignment: .leading, spacing: 0) {
-                Menu("\(studio.project.beatsPerBar)/\(studio.project.beatUnit)") { ForEach([[2, 4], [3, 4], [4, 4], [5, 4], [6, 8], [7, 8], [12, 8]], id: \.self) { s in Button("\(s[0])/\(s[1])") { studio.edit("Time Signature") { $0.beatsPerBar = s[0]; $0.beatUnit = s[1] } } } }
+                Menu("\(bar.beatsPerBar)/\(bar.beatUnit)") { ForEach(signatures, id: \.self) { s in Button("\(s[0])/\(s[1])") { studio.edit("Time Signature") { $0.setSignature(s[0], s[1], at: live.tick) } } } }
                     .menuStyle(.borderlessButton).font(Theme.title).frame(height: 24).disabled(studio.isRecording)
                 Text("Signature").font(Theme.caption).foregroundStyle(Theme.faint.ui)
             }.frame(width: 62)
+            Button { studio.addingChange = true } label: { Image(systemName: "plus").font(Theme.body).foregroundStyle(Theme.secondary.ui).frame(width: 18, height: Theme.buttonHeight).contentShape(Rectangle()) }
+                .buttonStyle(.plain).disabled(studio.isRecording).help("Change the tempo or time signature partway through the song").accessibilityLabel("Add tempo or signature change")
+                .popover(isPresented: $studio.addingChange, arrowEdge: .bottom) { ChangeEditor(existing: nil) { studio.addingChange = false }.environmentObject(studio) }
         }.padding(.horizontal, Theme.pad).padding(.vertical, 3).background(RoundedRectangle(cornerRadius: 6).fill(Theme.well.ui))
     }
-    private func show() { let t = studio.project.tempo; tempo = t == t.rounded() ? String(Int(t)) : String(format: "%.1f", t) }
-    private func commit() { if let v = Double(tempo.replacingOccurrences(of: ",", with: ".")), abs(v - studio.project.tempo) > 0.01 { studio.edit("Tempo") { $0.setTempo(v) } }; show(); editing = false }
+    private func show() { tempo = tempoText(here) }
+    private func commit() { if let v = Double(tempo.replacingOccurrences(of: ",", with: ".")), abs(v - studio.project.tempo(at: part)) > 0.01, tempo != tempoText(studio.project.tempo(at: part)) { studio.edit("Tempo") { $0.setTempo(v, at: part) } }; show(); editing = false }
+}
+let signatures = [[2, 4], [3, 4], [4, 4], [5, 4], [6, 8], [7, 8], [12, 8]]
+func tempoText(_ t: Double) -> String { String(format: "%.2f", t).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression) }
+
+/// Adds a tempo or signature change, or edits one that is there.
+struct ChangeEditor: View {
+    @EnvironmentObject var studio: Studio
+    let existing: Int?
+    let close: () -> Void
+    @State private var place = ""
+    @State private var tempo = ""
+    @State private var signature = [4, 4]
+    init(existing: Int?, close: @escaping () -> Void) { self.existing = existing; self.close = close }
+    private var tick: Int? { existing == 0 ? 0 : studio.project.tick(position: place).flatMap { $0 > 0 ? $0 : nil } }
+    private var bpm: Double? { Double(tempo.replacingOccurrences(of: ",", with: ".")).flatMap { Project.tempoRange.contains($0) ? $0 : nil } }
+    private var onBar: Bool { tick.map { studio.project.bar(at: $0).start == $0 } ?? true }
+    private var problem: String? {
+        guard let t = tick else { return "Type a bar after the first, such as 5, or a bar and beat, such as 5.3." }
+        guard let v = bpm else { return "The tempo can be from 30 to 300." }
+        let b = studio.project.bar(at: t)
+        if !onBar { return existing == nil && v == studio.project.tempo(at: t) ? "Choose a different tempo. The time signature can only change at the start of a bar." : nil }
+        if existing == nil, !studio.project.changeTicks.contains(t), v == studio.project.tempo(at: t), signature == [b.beatsPerBar, b.beatUnit] { return "Choose a tempo or time signature that differs from what plays there now." }
+        return nil
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.pad) {
+            Text(existing == nil ? "Add a change" : existing == 0 ? "Start of the song" : "Change").font(Theme.title)
+            Grid(alignment: .leading, horizontalSpacing: Theme.pad, verticalSpacing: Theme.gap) {
+                if existing != 0 { GridRow { Text("From bar"); TextField("Bar", text: $place).labelsHidden().frame(width: 70) } }
+                GridRow { Text("Tempo"); TextField("Tempo", text: $tempo).labelsHidden().frame(width: 70) }
+                GridRow {
+                    Text("Signature")
+                    Picker("Signature", selection: $signature) { ForEach(signatures.contains(signature) ? signatures : signatures + [signature], id: \.self) { Text("\($0[0])/\($0[1])").tag($0) } }.labelsHidden().frame(width: 78).disabled(!onBar)
+                }
+            }.textFieldStyle(.roundedBorder).onSubmit(apply)
+            Text(problem ?? "Applies until the next change.").font(Theme.caption).foregroundStyle(Theme.secondary.ui).fixedSize(horizontal: false, vertical: true).frame(minHeight: 28, alignment: .top)
+            HStack {
+                if let e = existing, e > 0 { Button("Remove") { studio.edit("Remove Change") { $0.removeChanges(at: e) }; close() } }
+                Spacer()
+                Button("Cancel", action: close).keyboardShortcut(.cancelAction)
+                Button(existing == nil ? "Add" : "Save", action: apply).keyboardShortcut(.defaultAction).disabled(problem != nil)
+            }
+        }
+        .font(Theme.body).padding(Theme.pad).frame(width: 270).onAppear(perform: fill)
+    }
+    private func fill() {
+        let p = studio.project, near = p.snapped(studio.live.tick, to: p.bar(at: studio.live.tick).beat), t = existing ?? (near > 0 ? near : p.barStart(1)), b = p.bar(at: t)
+        place = "\(b.index + 1)" + (t == b.start ? "" : ".\((t - b.start) / b.beat + 1)"); tempo = tempoText(p.tempo(at: t)); signature = [b.beatsPerBar, b.beatUnit]
+    }
+    private func apply() {
+        guard problem == nil, let t = tick, let v = bpm else { return }
+        studio.edit(existing == nil ? "Add Change" : "Edit Change") { p in
+            if let e = existing, e != t, studio.project.positionText(e) != studio.project.positionText(t) { p.moveChanges(from: e, to: t) }
+            let now = p.tempo(at: t)     // shown rounded; keep it exact when it was not touched
+            p.placeChange(at: t, bpm: tempo == tempoText(now) ? now : v, beats: signature[0], unit: signature[1])
+        }
+        close()
+    }
 }
 private struct Status: View {
     @EnvironmentObject var studio: Studio
@@ -137,9 +201,9 @@ struct TrackArea: View {
                 HStack(spacing: Theme.gap) {
                     Menu { Button("Drums") { studio.addTrack(.drums) }; Button("Instrument") { studio.addTrack(.instrument) }; Button("Audio") { studio.addTrack(.audio) } } label: { Label("Add Track", systemImage: "plus") }.menuStyle(.borderlessButton).frame(width: 104)
                     Spacer()
-                    Picker("Snap", selection: $studio.snap) { ForEach(Self.snaps, id: \.1) { Text($0.0).tag($0.1 < 0 ? studio.project.ticksPerBar : $0.1) } }.controlSize(.small).frame(width: 110).help("Clips and the playhead move in these steps. Hold Control to move freely.")
-                }.font(Theme.body).padding(.horizontal, Theme.gap).frame(width: Theme.headerWidth, height: Theme.rulerHeight).background(Theme.panel.ui)
-                Hosted { RulerView($0) }.frame(height: Theme.rulerHeight)
+                    Picker("Snap", selection: $studio.snap) { ForEach(Self.snaps, id: \.1) { Text($0.0).tag($0.1) } }.controlSize(.small).frame(width: 110).help("Clips and the playhead move in these steps. Hold Control to move freely.")
+                }.font(Theme.body).padding(.horizontal, Theme.gap).frame(width: Theme.headerWidth, height: RulerView.height(studio.project)).background(Theme.panel.ui)
+                Hosted { RulerView($0) }.frame(height: RulerView.height(studio.project))
             }
             GeometryReader { geo in
                 ScrollViewReader { scroller in ScrollView(.vertical) {

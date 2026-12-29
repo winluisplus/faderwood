@@ -299,8 +299,11 @@ static void regions(OvEngine *e, const OvTrack *t, float *l, float *r, int n) {
             if (frame < 0) continue;
             if (frame >= g->source.frames) break;
             float gain = g->gain;
-            if (at < g->fadeIn) gain *= (float)at / g->fadeIn;
-            if (g->length - at < g->fadeOut) gain *= (float)(g->length - at) / g->fadeOut;
+            int64_t in = g->into + at, left = g->whole - in;
+            if (in < g->fadeIn) gain *= (float)in / g->fadeIn;
+            if (left < g->fadeOut) gain *= left > 0 ? (float)left / g->fadeOut : 0;
+            if (at < g->seamIn) gain *= (float)at / g->seamIn;
+            if (g->length - at < g->seamOut) gain *= (float)(g->length - at) / g->seamOut;
             if (fade) gain *= (float)k / n;
             if (e->stopping) gain *= 1.0f - (float)k / n;
             l[k] += source_at(&g->source, frame, 0) * gain;
@@ -324,15 +327,22 @@ static void read_monitor(OvEngine *e, int n) {
     }
 }
 
+static const OvTempo *tempo_at(const OvSnapshot *s, int64_t p) {
+    int i = s->tempoCount - 1; while (i > 0 && s->tempos[i].from > p) i--;
+    return &s->tempos[i];
+}
+
 static void metronome(OvEngine *e, const OvSnapshot *s, float *l, float *r, int n) {
     int counting = e->position < e->gate;
-    double beat = s->samplesPerBeat;
+    // A count-in runs at the tempo of the place it leads to.
+    const OvTempo *last = s->tempos + s->tempoCount - 1, *t = tempo_at(s, counting ? e->gate : e->position);
     for (int i = 0; i < n; i++) {
-        if (e->playing && (s->metronome || counting) && beat > 0) {
+        if (e->playing && (s->metronome || counting)) {
             int64_t p = e->position + i;
-            int64_t b = (int64_t)floor((double)p / beat + 0.5);
-            if ((int64_t)llround(b * beat) == p) {
-                int64_t inBar = ((b % s->beatsPerBar) + s->beatsPerBar) % s->beatsPerBar;
+            while (!counting && t < last && t[1].from <= p) t++;
+            int64_t b = (int64_t)floor(((double)p - t->anchor) / t->beat + 0.5), at = llround(t->anchor + b * t->beat);
+            if (at == p || (p == t->from && at == p - 1)) {
+                int64_t inBar = ((b % t->beatsPerBar) + t->beatsPerBar) % t->beatsPerBar;
                 e->clickStep = (inBar == 0 ? 1760.0f : 1174.7f) / OV_SAMPLE_RATE;
                 e->clickPhase = 0; e->clickLevel = inBar == 0 ? 1.0f : 0.7f;
             }
@@ -352,7 +362,7 @@ static void block(OvEngine *e, float *outL, float *outR, int n) {
     if (!s) return;
     memset(e->buses, 0, sizeof e->buses); memset(e->master, 0, sizeof e->master); memset(e->direct, 0, sizeof e->direct);
     int content = e->playing && e->position >= e->gate;
-    OvContext ctx = { s->samplesPerBeat, e->time, e->playing, e->position };
+    OvContext ctx = { tempo_at(s, e->position < e->gate ? e->gate : e->position)->quarter, e->time, e->playing, e->position };
     read_monitor(e, n);
     int bus = 0, joined = 0;
     EventList events;

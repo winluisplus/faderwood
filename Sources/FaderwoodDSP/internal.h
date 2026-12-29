@@ -6,7 +6,7 @@
 #include <string.h>
 
 typedef struct { int32_t offset; uint8_t status, data1, data2; } OvEvent;
-typedef struct { double samplesPerBeat; int64_t time; int playing; int64_t position; } OvContext;
+typedef struct { double samplesPerQuarter; int64_t time; int playing; int64_t position; } OvContext;
 
 struct OvNode {
     OvNodeType type;

@@ -188,12 +188,14 @@ public struct Cycle: Codable, Equatable, Sendable {
 }
 
 public struct Project: Codable, Equatable, Sendable {
-    /// 2 added pitch and time on audio clips. Projects that don’t use them are still saved as 1, which older versions open.
-    public static let newestFormat = 2
+    /// 2 added pitch and time on audio clips, 3 tempo and time signature changes. A project is saved with the lowest that fits, so older versions can open it.
+    public static let newestFormat = 3
     public var formatVersion = 1
-    var neededFormat: Int { tracks.contains { $0.clips.contains { if case .audio(let a) = $0.content { return a.isProcessed || a.followsTempo } else { return false } } } ? 2 : 1 }
-    public var tempo = 120.0
+    var neededFormat: Int { !tempoChanges.isEmpty || !signatureChanges.isEmpty ? 3 : tracks.contains { $0.clips.contains { if case .audio(let a) = $0.content { return a.isProcessed || a.followsTempo } else { return false } } } ? 2 : 1 }
+    public var tempo = 120.0                          // at the start
     public var beatsPerBar = 4, beatUnit = 4
+    public internal(set) var tempoChanges: [TempoChange] = []            // sorted, all after the start
+    public internal(set) var signatureChanges: [SignatureChange] = []
     public var tracks: [Track] = []
     public var buses: [Track]
     public var master: Track
@@ -210,21 +212,28 @@ public struct Project: Codable, Equatable, Sendable {
         master.effects = [Effect(.limiter)]
     }
 
-    public var ticksPerBeat: Int { ticksPerQuarter * 4 / beatUnit }
-    public var ticksPerBar: Int { ticksPerBeat * beatsPerBar }
-    public var samplesPerTick: Double { sampleRate * 60 / tempo / Double(ticksPerQuarter) }
-    public func samples(_ ticks: Int) -> Int64 { Int64((Double(ticks) * samplesPerTick).rounded()) }
-    public func ticks(_ samples: Int64) -> Int { Int((Double(samples) / samplesPerTick).rounded()) }
+    /// The length of the first bar. See `bar(at:)` for the others.
+    public var ticksPerBar: Int { bar(at: 0).length }
     public var contentEnd: Int { tracks.flatMap(\.clips).map(\.end).max() ?? 0 }
     public var channels: [Track] { tracks + buses + [master] }
 
-    /// "bar.beat.sixteenth", counted from 1. Bar 0 and below appear during a count-in.
-    public func positionText(_ tick: Int) -> String {
-        let bar = Int((Double(tick) / Double(ticksPerBar)).rounded(.down)), rest = tick - bar * ticksPerBar
-        return "\(bar + 1).\(rest / ticksPerBeat + 1).\(rest % ticksPerBeat / (ticksPerQuarter / 4) + 1)"
-    }
     public func isAudible(_ t: Track) -> Bool {
         if t.kind == .bus || t.kind == .master { return !t.muted }
         return !t.muted && (t.soloed || !tracks.contains { $0.soloed })
+    }
+}
+
+extension Project {
+    /// Projects from before format 3 have one tempo and one time signature.
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        self.init()
+        formatVersion = try c.decode(Int.self, forKey: .formatVersion)
+        tempo = try c.decode(Double.self, forKey: .tempo); beatsPerBar = try c.decode(Int.self, forKey: .beatsPerBar); beatUnit = try c.decode(Int.self, forKey: .beatUnit)
+        tracks = try c.decode([Track].self, forKey: .tracks); buses = try c.decode([Track].self, forKey: .buses); master = try c.decode(Track.self, forKey: .master)
+        cycle = try c.decode(Cycle.self, forKey: .cycle); metronome = try c.decode(Bool.self, forKey: .metronome); countInBars = try c.decode(Int.self, forKey: .countInBars)
+        tempoChanges = try c.decodeIfPresent([TempoChange].self, forKey: .tempoChanges) ?? []
+        signatureChanges = try c.decodeIfPresent([SignatureChange].self, forKey: .signatureChanges) ?? []
+        if !tempoChanges.isEmpty || !signatureChanges.isEmpty { tidyChanges() }
     }
 }

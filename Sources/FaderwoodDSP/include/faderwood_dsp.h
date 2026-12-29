@@ -30,7 +30,10 @@ typedef enum {
 typedef struct { const float *f32; const int16_t *i16; int32_t channels; int64_t frames; } OvSource;
 
 typedef struct { int64_t start, length; uint8_t pitch, velocity; } OvNote;
-typedef struct { int64_t start, length, offset, fadeIn, fadeOut; float gain; OvSource source; } OvRegion;
+/// `into` is where the region begins inside its clip, which is `whole` long; fadeIn and fadeOut belong to the clip, the seams to the region.
+typedef struct { int64_t start, length, offset, fadeIn, fadeOut, into, whole, seamIn, seamOut; float gain; OvSource source; } OvRegion;
+/// One tempo and time signature, from sample `from` on. A bar line falls on `anchor`.
+typedef struct { int64_t from; double anchor, beat, quarter; int32_t beatsPerBar; } OvTempo;
 typedef struct { int64_t position; float value; } OvPoint;
 typedef struct { const OvPoint *points; int32_t count; } OvCurve;
 
@@ -73,7 +76,7 @@ typedef struct {
 typedef struct {
     const OvTrack *tracks; int32_t trackCount;
     int64_t cycleStart, cycleEnd; int32_t cycleOn;
-    double samplesPerBeat; int32_t beatsPerBar;
+    const OvTempo *tempos; int32_t tempoCount;       // sorted, at least one
     int32_t metronome; float metronomeLevel;
     int32_t directWait, clickWait; OvDelay *directLine, *clickLine;   // sound that passes the buses by, and the click
     void *owner;

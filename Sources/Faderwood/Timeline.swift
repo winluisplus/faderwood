@@ -4,12 +4,19 @@ import FaderwoodCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-@MainActor func gridStep(_ s: TimelineView_State, _ p: Project) -> (line: Int, label: Int) {
-    let bar = CGFloat(p.ticksPerBar) * s.pointsPerTick
+struct GridLine { var tick: Int, isBar: Bool, isMajor = false, number: Int? }
+/// The lines to draw across a view: bars, beats when there is room, and numbers far enough apart to read.
+@MainActor func gridLines(_ s: TimelineView_State, _ p: Project, width: CGFloat) -> [GridLine] {
+    let bar = CGFloat(p.shortestBar) * s.pointsPerTick
     var every = 1; while bar * CGFloat(every) < 56 { every *= 2 }
-    let beat = CGFloat(p.ticksPerBeat) * s.pointsPerTick
-    let line = beat > 90 ? p.ticksPerBeat / 4 : beat > 14 ? p.ticksPerBeat : p.ticksPerBar * max(1, every / 4)
-    return (line, p.ticksPerBar * every)
+    var out: [GridLine] = [], b = p.bar(at: s.tick(0)); let step = max(1, every / 4)
+    while s.x(b.start) < width {
+        let beat = CGFloat(b.beat) * s.pointsPerTick, major = b.index % every == 0
+        if beat > 14 || b.index % step == 0 { out.append(GridLine(tick: b.start, isBar: true, isMajor: major, number: major ? b.index + 1 : nil)) }
+        if beat > 14 { let l = beat > 90 ? b.beat / 4 : b.beat; for k in stride(from: b.start + l, to: b.end, by: l) { out.append(GridLine(tick: k, isBar: false, number: nil)) } }
+        b = p.bar(at: b.end)
+    }
+    return out
 }
 extension NSView {
     func menu(_ items: [(String, Bool, () -> Void)?]) -> NSMenu {
@@ -50,8 +57,7 @@ class StudioView: NSView {
     }
     func point(_ e: NSEvent) -> CGPoint { convert(e.locationInWindow, from: nil) }
     func snapped(_ t: Int, _ e: NSEvent?) -> Int {
-        let s = e?.modifierFlags.contains(.control) == true ? 0 : studio.snap      // Control turns snapping off for one drag
-        return s > 0 ? Int((Double(t) / Double(s)).rounded()) * s : t
+        studio.project.snapped(t, to: e?.modifierFlags.contains(.control) == true ? 0 : studio.snap)      // Control turns snapping off for one drag
     }
     func label(_ s: String, _ r: NSRect, _ c: NSColor, _ f: NSFont = Theme.nsCaption) {
         let p = NSMutableParagraphStyle(); p.lineBreakMode = .byTruncatingTail
@@ -67,30 +73,55 @@ class StudioView: NSView {
 }
 
 final class RulerView: StudioView {
-    private var drag: (kind: Int, tick: Int, cycle: Cycle)?
+    private var drag: (kind: Int, tick: Int, cycle: Cycle)?, moving: (tick: Int, before: Project, x: CGFloat, moved: Bool)?
     private let band: CGFloat = 13
+    private var popover: NSPopover?
+    /// Taller by one row when the song has tempo or signature changes.
+    static func height(_ p: Project) -> CGFloat { Theme.rulerHeight + (p.changeTicks.isEmpty ? 0 : Theme.changesHeight) }
+    /// What a marker says: only what is new from there on.
+    static func text(_ p: Project, _ tick: Int) -> String {
+        let bpm = tick == 0 ? p.tempo : p.tempoChanges.first { $0.tick == tick }?.bpm, b = p.bar(at: tick)
+        return [bpm.map { tempoText($0) + " BPM" }, tick == 0 || p.signatureChanges.contains { $0.tick == tick } ? "\(b.beatsPerBar)/\(b.beatUnit)" : nil].compactMap { $0 }.joined(separator: "  ")
+    }
+    private func markers() -> [(tick: Int, rect: NSRect)] {
+        let p = studio.project, t = studio.timeline, all = [0] + p.changeTicks; guard all.count > 1 else { return [] }
+        return all.enumerated().map { i, k in
+            let x = t.x(k), w = (Self.text(p, k) as NSString).size(withAttributes: [.font: Theme.nsValue]).width + 12
+            return (k, NSRect(x: x, y: Theme.rulerHeight, width: max(min(w, i + 1 < all.count ? t.x(all[i + 1]) - x - 1 : w), 4), height: Theme.changesHeight - 3))
+        }
+    }
     override func draw(_ d: NSRect) {
-        let p = studio.project, t = studio.timeline, (line, every) = gridStep(t, p)
+        let p = studio.project, t = studio.timeline, base = Theme.rulerHeight
         Theme.panel.setFill(); bounds.fill()
         let a = t.x(p.cycle.start), b = t.x(p.cycle.end), r = NSRect(x: a, y: 1, width: max(b - a, 2), height: band - 2)
         (p.cycle.on ? Theme.cycle : Theme.control).setFill(); NSBezierPath(roundedRect: r, xRadius: 3, yRadius: 3).fill()
-        var k = t.tick(0) / line * line
-        while t.x(k) < bounds.width {
-            let x = t.x(k).rounded(), major = k % every == 0
-            Theme.barLine.setFill(); NSRect(x: x, y: major ? band + 4 : bounds.height - 6, width: 1, height: bounds.height).fill()
-            if major { label("\(k / p.ticksPerBar + 1)", NSRect(x: x + 4, y: band + 4, width: 60, height: 14), Theme.secondary, Theme.nsValue) }
-            k += line
+        for g in gridLines(t, p, width: bounds.width) {
+            let x = t.x(g.tick).rounded(), top = g.isMajor ? band + 4 : base - 6
+            Theme.barLine.setFill(); NSRect(x: x, y: top, width: 1, height: base - top).fill()
+            if let n = g.number { label("\(n)", NSRect(x: x + 4, y: band + 4, width: 60, height: 14), Theme.secondary, Theme.nsValue) }
+        }
+        for m in markers() where m.rect.maxX > 0 && m.rect.minX < bounds.width {
+            Theme.control.setFill(); NSBezierPath(roundedRect: m.rect, xRadius: 3, yRadius: 3).fill()
+            Theme.accent.setFill(); NSRect(x: m.rect.minX, y: m.rect.minY, width: 2, height: m.rect.height).fill()
+            label(Self.text(p, m.tick), NSRect(x: m.rect.minX + 6, y: m.rect.minY + 1, width: max(m.rect.width - 6, 0), height: 13), Theme.text, Theme.nsValue)
         }
         Theme.line.setFill(); NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
     }
     override func mouseDown(with e: NSEvent) {
         let q = point(e), t = studio.timeline, c = studio.project.cycle
+        if let m = markers().last(where: { $0.rect.contains(q) }) { if !studio.isRecording { moving = (m.tick, studio.project, q.x, false) }; return }
         if q.y < band, !studio.isRecording {
             let a = t.x(c.start), b = t.x(c.end)
             drag = (abs(q.x - a) < 6 ? 1 : abs(q.x - b) < 6 ? 2 : q.x > a && q.x < b ? 3 : 4, t.tick(q.x), c)
         } else { drag = (0, 0, c); studio.seek(snapped(t.tick(q.x), e)) }
     }
     override func mouseDragged(with e: NSEvent) {
+        if let m = moving {
+            let x = point(e).x; guard m.tick > 0, m.moved || abs(x - m.x) > 3 else { return }
+            moving?.moved = true
+            let to = snapped(max(m.tick + Int((x - m.x) / studio.timeline.pointsPerTick), 1), e)
+            studio.edit("Move Tempo or Signature Change", key: "change") { p in p = m.before; p.moveChanges(from: m.tick, to: max(to, 240)) }; return
+        }
         guard let g = drag else { return }
         let now = studio.timeline.tick(point(e).x)
         if g.kind == 0 { studio.seek(snapped(now, e)); return }
@@ -104,11 +135,28 @@ final class RulerView: StudioView {
         }
     }
     override func mouseUp(with e: NSEvent) {
+        if let m = moving { moving = nil; studio.endEdit(); if !m.moved { editChange(m.tick) }; return }
         if let g = drag, g.kind == 3, studio.project.cycle == g.cycle { studio.edit("Cycle") { $0.cycle.on.toggle() } }
         drag = nil; studio.endEdit()
     }
+    private func editChange(_ tick: Int) {
+        guard window?.isVisible == true, let r = markers().first(where: { $0.tick == tick })?.rect else { return }
+        let o = NSPopover(); o.behavior = .transient; o.appearance = NSAppearance(named: .darkAqua)
+        o.contentViewController = NSHostingController(rootView: ChangeEditor(existing: tick) { [weak o] in o?.close() }.environmentObject(studio))
+        popover = o; o.show(relativeTo: r.intersection(bounds).isEmpty ? NSRect(x: 0, y: r.minY, width: 4, height: r.height) : r.intersection(bounds), of: self, preferredEdge: .maxY)
+    }
+    override func menu(for e: NSEvent) -> NSMenu? {
+        guard !studio.isRecording else { return nil }
+        let q = point(e), s = studio
+        if let k = markers().last(where: { $0.rect.contains(q) })?.tick { return menu([("Edit…", true, { [weak self] in self?.editChange(k) }), ("Remove", k > 0, { s.edit("Remove Change") { $0.removeChanges(at: k) } })]) }
+        let k = s.project.snapped(s.timeline.tick(q.x), to: -1)
+        return menu([("Add Tempo or Signature Change…", true, { s.seek(k); s.addingChange = true })])
+    }
     override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityLabel() -> String? { "Ruler. Click to move the playhead; drag the top strip to set the cycle range." }
+    override func accessibilityLabel() -> String? {
+        let p = studio.project
+        return "Ruler. Click to move the playhead; drag the top strip to set the cycle range." + (p.changeTicks.isEmpty ? "" : " Changes: " + p.changeTicks.map { "bar \(p.bar(at: $0).index + 1), \(Self.text(p, $0))" }.joined(separator: "; "))
+    }
 }
 
 final class TracksView: StudioView {
@@ -141,11 +189,10 @@ final class TracksView: StudioView {
     // MARK: Drawing
 
     override func draw(_ dirty: NSRect) {
-        let p = studio.project, t = studio.timeline, (line, _) = gridStep(t, p)
+        let p = studio.project, t = studio.timeline
         Theme.well.setFill(); bounds.fill()
         for (k, y) in rows() where k.id == studio.selectedTrack { Theme.window.setFill(); NSRect(x: 0, y: y, width: bounds.width, height: Self.height(studio, k)).fill() }
-        var k = t.tick(0) / line * line
-        while t.x(k) < bounds.width { (k % p.ticksPerBar == 0 ? Theme.barLine : Theme.hairline).setFill(); NSRect(x: t.x(k).rounded(), y: 0, width: 1, height: bounds.height).fill(); k += line }
+        for g in gridLines(t, p, width: bounds.width) { (g.isBar ? Theme.barLine : Theme.hairline).setFill(); NSRect(x: t.x(g.tick).rounded(), y: 0, width: 1, height: bounds.height).fill() }
         for (i, (tr, y)) in rows().enumerated() {
             Theme.line.setFill(); NSRect(x: 0, y: y + Self.height(studio, tr) - 1, width: bounds.width, height: 1).fill()
             let dim = !p.isAudible(tr)
@@ -171,7 +218,7 @@ final class TracksView: StudioView {
         case .audio(let a):
             if studio.engine.missingFiles.contains(a.file) { label("File missing. Right-click to locate it.", inner.insetBy(dx: 6, dy: 10), Theme.text) }
             else if let w = studio.waveform(a.file) { drawWave(w, a, c, inner, ink) }
-            if studio.engine.hasFailed(a) { label("Couldn’t change pitch or time. Check the free disk space.", inner.insetBy(dx: 6, dy: 10), Theme.text) }
+            if studio.engine.hasFailed(c, in: studio.project) { label("Couldn’t change pitch or time. Check the free disk space.", inner.insetBy(dx: 6, dy: 10), Theme.text) }
         case .midi, .pattern:
             let notes = c.soundingNotes; guard let lo = notes.map(\.pitch).min(), let hi = notes.map(\.pitch).max() else { break }
             let span = CGFloat(max(hi - lo, 11) + 1), h = max(inner.height / span, 2); ink.setFill()
@@ -180,23 +227,27 @@ final class TracksView: StudioView {
                 NSRect(x: x, y: inner.maxY - (CGFloat(n.pitch - lo) + 1) * inner.height / span, width: max(CGFloat(n.length) * t.pointsPerTick - 0.5, 1.5), height: h).fill()
             }
         }
-        for pass in c.passes where pass > 0 { Theme.well.setFill(); let x = r.minX + CGFloat(pass) * t.pointsPerTick; NSRect(x: x, y: r.minY, width: 1, height: r.height).fill() }
+        let repeats = c.isAudio ? studio.project.audioPieces(c).filter(\.isRepeat).map { studio.project.ticks($0.start) - c.start } : c.passes.filter { $0 > 0 }
+        for pass in repeats { Theme.well.setFill(); let x = r.minX + CGFloat(pass) * t.pointsPerTick; NSRect(x: x, y: r.minY, width: 1, height: r.height).fill() }
         let name = (c.loopLength != nil && !c.isPattern ? "↻ " : "") + (c.muted ? "Muted: " : "") + c.name + changes(c)
         let left = max(r.minX, 0); label(name, NSRect(x: left + 5, y: r.minY + 1, width: max(r.maxX - left - 8, 0), height: 14), Theme.well, Theme.nsStrong)
         if on { Theme.text.setStroke(); let o = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4); o.lineWidth = 1; o.stroke() }
     }
     /// What was done to a recording, after its name.
     private func changes(_ c: Clip) -> String {
-        guard case .audio(let a) = c.content, a.isProcessed else { return "" }
-        if studio.engine.isPreparing(a) { return "  Processing…" }
+        guard case .audio(let a) = c.content else { return "" }
+        if studio.engine.isPreparing(c, in: studio.project) { return "  Processing…" }
         return (a.transpose != 0 || a.cents != 0 ? "  " + pitchText(a) : "") + (abs(a.stretch - 1) > 0.0005 ? "  " + stretchText(a) : "")
     }
     private func drawWave(_ w: [Float], _ a: AudioContent, _ c: Clip, _ r: NSRect, _ ink: NSColor) {
-        let per = studio.project.samplesPerTick / Double(studio.timeline.pointsPerTick), gain = Float(pow(10, a.gain / 20)), path = NSBezierPath(), mid = r.midY
-        let loop = c.loopLength.map { Double($0) * studio.project.samplesPerTick }, phase = Double(c.loopPhase) * studio.project.samplesPerTick, whole = Double(c.length) * studio.project.samplesPerTick
+        let p = studio.project, t = studio.timeline, pieces = p.audioPieces(c), begin = p.exactSamples(Double(c.start)), whole = p.duration(c), gain = Float(pow(10, a.gain / 20)), path = NSBezierPath(), mid = r.midY
+        func sample(_ x: CGFloat) -> Double { p.exactSamples(Double((x + t.scroll) / t.pointsPerTick)) }
+        var n = 0
         for x in stride(from: max(r.minX, 0).rounded(), to: min(r.maxX, bounds.width), by: 1) {
-            let at = Double(x - r.minX) * per; var f = at + phase; if let loop { f = f.truncatingRemainder(dividingBy: loop) }
-            let i = Int((f / a.stretch + Double(a.offset)) / 256), j = max(i + 1, Int(((f + per) / a.stretch + Double(a.offset)) / 256)); guard i >= 0, i < w.count else { continue }
+            let s = max(sample(x), begin), at = s - begin
+            while n + 1 < pieces.count, Double(pieces[n + 1].start) <= s { n += 1 }
+            guard n < pieces.count else { break }
+            let i = Int(pieces[n].recorded(at: s) / 256), j = max(i + 1, Int(pieces[n].recorded(at: sample(x + 1)) / 256)); guard i >= 0, i < w.count else { continue }
             var v = (w[i..<min(j, w.count)].max() ?? 0) * gain
             if a.fadeIn > 0 { v *= Float(min(at / (a.fadeIn * sampleRate), 1)) }
             if a.fadeOut > 0 { v *= Float(min((whole - at) / (a.fadeOut * sampleRate), 1)) }
@@ -299,7 +350,7 @@ final class TracksView: StudioView {
         var items: [(String, Bool, () -> Void)?] = [
             ("Open in Editor", true, { s.open(c.id) }), ("Rename…", true, { Commands.rename(s, c) }), nil,
             ("Split at Playhead", inside, { s.splitAtPlayhead() }), ("Duplicate", true, { s.duplicateClips() }),
-            (c.loopLength == nil ? "Loop to 4×" : "Stop Looping", !c.isPattern, { s.edit("Loop") { if c.loopLength == nil { $0.loopClip(c.id, to: c.start + c.length * 4) } else { $0.unloopClip(c.id) } } }),
+            (c.loopLength == nil ? "Loop to 4×" : "Stop Looping", !c.isPattern, { s.edit("Loop") { if c.loopLength == nil { $0.loopClip(c.id, to: $0.end(of: c, times: 4)) } else { $0.unloopClip(c.id) } } }),
             (c.muted ? "Unmute" : "Mute", true, { let ids = s.selectedClips; s.edit("Mute Clip") { p in for i in ids { p.withClip(i) { $0.muted = !c.muted } } } })]
         if case .audio(let a) = c.content {
             items += [nil, ("Make Instrument from Clip", true, { s.makeSampler(from: c) })]

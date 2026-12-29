@@ -53,7 +53,7 @@ struct Preferences: Codable {
     @Published var automationShown: [UUID: AutomationTarget] = [:]
     @Published var panel: BottomPanel? = .editor
     @Published var showLibrary = true
-    @Published var snap = 240                     // ticks; 0 = off
+    @Published var snap = 240                     // ticks; 0 = off, -1 = bars
     @Published var isPlaying = false
     @Published var isRecording = false
     @Published var isSaving = false
@@ -62,6 +62,7 @@ struct Preferences: Codable {
     @Published var learning: ControlTarget?
     @Published var showKnobSetup = false
     @Published var showExport = false
+    @Published var addingChange = false           // the tempo and signature editor is open
     @Published var exportProgress: Double?
     @Published var typing = false                 // computer keyboard plays notes
     @Published var typingOctave = 4
@@ -86,7 +87,7 @@ struct Preferences: Codable {
     private var timer: Timer?, engineDirty = false, autosave: DispatchWorkItem?, frames = 0
     private var knobValues: [ControlID: Int] = [:], heardControls: [Int] = []
     var recordedAutomation: [String: (UUID, AutomationTarget, [AutomationPoint])] = [:]
-    var clipboard: [(Int, Clip)] = []
+    var clipboard: [(Int, Clip)] = [], clipboardFrom = Project()     // the tempo they were copied at
     var recordStart = 0, recordClock: RecordClock?, takeTracks: [UUID] = []
     private var waveforms: [String: [Float]] = [:], drawing: Set<String> = []
     var onKnobHeard: ((ControlID) -> Void)?
@@ -138,13 +139,15 @@ struct Preferences: Codable {
     /// Drags the end of a clip, stretching what is inside.
     func stretch(_ id: UUID, endingAt tick: Int) {
         if stretchFrom?.id != id { stretchFrom = project.clip(id) }
-        guard let from = stretchFrom, case .audio(let a) = from.content else { return }
-        stretch(id, to: a.stretch * Double(max(tick - from.start, 1)) / Double(from.length))
+        guard let from = stretchFrom, from.isAudio else { return }
+        stretch(id, to: project.stretch(of: from, endingAt: tick))
         // Land on the grid line itself when the limits allow it.
         edit("Stretch", key: "stretch\(id)") { $0.withClip(id) { if abs($0.end - tick) <= 2 { $0.length = tick - $0.start } } }
     }
     private func set(_ p: Project) {
+        let moved = isPlaying && !isRecording && p.samples(live.tick) != project.samples(live.tick)
         project = p; isDirty = true; engineDirty = true
+        if moved { flush(); engine.seek(live.tick) }     // a new tempo before the playhead: carry on from the same beat
         let ids = Set(p.tracks.flatMap(\.clips).map(\.id))
         if !selectedClips.isSubset(of: ids) { selectedClips.formIntersection(ids) }
         if let o = openClip, !ids.contains(o) { openClip = nil }
@@ -190,7 +193,7 @@ struct Preferences: Codable {
             let t = project.ticks(engine.position)
             if t != live.tick { live.tick = t; follow() }
             if frames % 10 == 0 { engine.prefetch() }
-            if !isRecording, !project.cycle.on, t > project.contentEnd + project.ticksPerBar * 2, project.contentEnd > 0 { stop() }
+            if !isRecording, !project.cycle.on, t > project.contentEnd + project.bar(at: project.contentEnd).length * 2, project.contentEnd > 0 { stop() }
         }
         for t in project.channels {
             let (l, r) = engine.peak(t.id), old = live.peaks[t.id] ?? (0, 0)
@@ -301,8 +304,8 @@ struct Preferences: Codable {
 
     func newClip(on id: UUID, at tick: Int) {
         guard let t = project.channel(id), t.playsNotes else { return }
-        let bar = project.ticksPerBar, start = tick / bar * bar
-        let c = t.kind == .drums ? Clip(name: "Pattern", start: start, length: bar, content: .pattern(DrumPattern(steps: 16))) : Clip(name: t.name, start: start, length: bar * 4, content: .midi([]))
+        let first = project.bar(at: tick), start = first.start, bar = first.length
+        let c = t.kind == .drums ? Clip(name: "Pattern", start: start, length: bar, content: .pattern(DrumPattern(steps: 16))) : Clip(name: t.name, start: start, length: project.barStart(first.index + 4) - start, content: .midi([]))
         edit("New Clip") { $0.withChannel(id) { $0.clips.append(c) } }
         selectedTrack = id; selectedClips = [c.id]; open(c.id)
     }
@@ -313,7 +316,7 @@ struct Preferences: Codable {
     func quantize() {
         guard let id = openClip else { return }
         let only = selectedNotes, g = grid, s = strength, w = noteSwing
-        edit("Quantize") { $0.withClip(id) { c in let base = c.start; c.editNotes { n in for i in n.indices where only.isEmpty || only.contains(n[i].id) { n[i].start = Quantize.apply(n[i].start + base, grid: g, strength: s, swing: w) - base } } } }
+        let p = project; edit("Quantize") { $0.withClip(id) { c in let base = c.start; c.editNotes { n in for i in n.indices where only.isEmpty || only.contains(n[i].id) { n[i].start = p.quantized(n[i].start + base, grid: g, strength: s, swing: w) - base } } } }
     }
     func splitAtPlayhead() {
         let t = live.tick; var ids = selectedClips
@@ -322,7 +325,7 @@ struct Preferences: Codable {
     }
     func duplicateClips() { edit("Duplicate") { p in selectedClips = p.duplicateClips(selectedClips) } }
     func deleteClips() { let s = selectedClips; edit("Delete") { $0.deleteClips(s) } }
-    func copyClips() { clipboard = project.tracks.enumerated().flatMap { i, t in t.clips.filter { selectedClips.contains($0.id) }.map { (i, $0) } } }
+    func copyClips() { clipboardFrom = project; clipboard = project.tracks.enumerated().flatMap { i, t in t.clips.filter { selectedClips.contains($0.id) }.map { (i, $0) } } }
     func pasteClips() {
         guard let first = clipboard.map(\.1.start).min(), let top = clipboard.map(\.0).min() else { return }
         let base = selectedTrack.flatMap(project.trackIndex) ?? top; var made: Set<UUID> = []
@@ -330,7 +333,7 @@ struct Preferences: Codable {
             for (i, c) in clipboard {
                 let want = base + i - top
                 guard let k = [want, i].first(where: { p.tracks.indices.contains($0) && p.tracks[$0].accepts(c) }) ?? p.tracks.firstIndex(where: { $0.accepts(c) }) else { continue }
-                let n = c.copy(at: live.tick + c.start - first); p.tracks[k].clips.append(n); made.insert(n.id)
+                let to = live.tick + c.start - first, n = p.placed(c, at: to, from: clipboardFrom).copy(at: to); p.tracks[k].clips.append(n); made.insert(n.id)
             }
         }
         selectedClips = made
@@ -345,7 +348,7 @@ struct Preferences: Codable {
                 do {
                     try folder.create(); let name = folder.freshAudioName(base), to = folder.audio.appendingPathComponent(name)
                     let frames = try await Task.detached { try AudioFiles.convert(u, to: to) }.value
-                    let c = Clip(name: base, start: at, length: project.ticks(Int64(frames)), content: .audio(AudioContent(file: name)))
+                    let c = Clip(name: base, start: at, length: project.ticks(project.samples(at) + Int64(frames)) - at, content: .audio(AudioContent(file: name)))
                     edit("Import Audio") { p in
                         let t = target ?? p.addTrack(.audio, name: base); target = t
                         p.withChannel(t) { $0.clips.append(c) }

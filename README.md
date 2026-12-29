@@ -40,6 +40,7 @@ bass, so you can see how a whole song is put together. [More about it](Examples/
 - Audio, instrument and drum tracks, with looping, trimming, splitting, fades and gain
 - Recording from any input, with count-in, metronome and cycle; each audio pass is kept
 - Piano roll with quantize strength and swing
+- Tempo and time signature changes anywhere in a song
 - EQ, compressor, drive, chorus, delay, reverb and limiter
 - A synth, four drum kits and the Mac's built-in instruments, with more as free downloads
 - Audio Unit instruments and effects, SFZ instruments and SoundFonts
@@ -109,15 +110,27 @@ Double-click an audio clip to transpose it, fine-tune it or change its length. P
 are independent, and the original recording is never changed.
 
 - **Fit a loop to your song:** type the tempo it was recorded at into **Clip tempo**.
-- **Keep it on the beat:** turn on **Follow tempo**, and the clip stretches whenever the project's
-  tempo changes.
+- **Keep it on the beat:** turn on **Follow tempo**, and the clip stretches wherever the tempo
+  changes.
 - **Stretch by hand:** hold Option and drag the clip's right edge.
+
+## Change tempo and time signature
+
+Click **+** next to the signature, or right-click the ruler, and type the bar where the change
+starts. `5` is bar 5, and `5.3` is its third beat. Time signatures start on bar lines.
+
+Changes appear under the ruler. Click one to edit it, drag it to move it, or right-click it to
+remove it. The tempo and signature at the top belong to the part of the song under the playhead.
+
+Notes and automation follow the tempo. Recordings keep their speed unless **Follow tempo** is on.
+Projects with changes need this version or later.
 
 ## Not included
 
 Note-by-note pitch correction (like Flex Pitch), stretching parts of a clip separately, loop
 libraries, automatic drummers, notation, surround, video, take comping and opening Logic
-projects. Tempo and time signature are fixed for a whole project.
+projects. Tempo changes happen at once; gradual speeding up or slowing down needs several small
+changes.
 
 ## Free sounds
 

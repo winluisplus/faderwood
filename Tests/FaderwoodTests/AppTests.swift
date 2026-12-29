@@ -206,7 +206,7 @@ import FaderwoodCore
             // Turning the length knob there and back leaves nothing behind.
             for k in [1.01, 1.137, 1.7, 0.6, 1.0] { s.stretch(first.id, to: k) }; s.endEdit(); XCTAssertEqual(clip().length, first.length)
             s.stretch(first.id, to: 1.25); s.endEdit(); s.edit("Transpose") { $0.withClip(first.id) { var a = audio(); a.transpose = 5; a.followsTempo = true; $0.content = .audio(a) } }
-            s.open(first.id); d.shot("processing"); d.settle(1.5); XCTAssertFalse(s.engine.isPreparing(audio())); d.shot("pitch-and-time")
+            s.open(first.id); d.shot("processing"); for _ in 0..<100 where s.engine.isPreparing(audio()) { d.settle(0.1) }; XCTAssertFalse(s.engine.isPreparing(audio())); d.shot("pitch-and-time")
             let length = clip().length; s.edit("Tempo") { $0.setTempo(100) }; XCTAssertEqual(clip().length, length); XCTAssertEqual(audio().stretch, 1.5, accuracy: 1e-9)
         }
         let small = Desk(size: NSSize(width: 1080, height: 640)); small.studio.open(small.studio.project.tracks[2].clips[0].id); small.shot("pitch-small"); small.close()
@@ -275,9 +275,9 @@ import FaderwoodCore
         var client = MIDIClientRef(), source = MIDIEndpointRef(); MIDIClientCreateWithBlock("live" as CFString, &client, nil); MIDISourceCreate(client, port as CFString, &source); defer { MIDIClientDispose(client) }
         func send(_ b: [UInt8]) { var l = MIDIPacketList(); let k = MIDIPacketListInit(&l); _ = MIDIPacketListAdd(&l, 1024, k, mach_absolute_time(), b.count, b); MIDIReceived(source, &l) }
         func wait(_ t: Double) async throws { try await Task.sleep(nanoseconds: UInt64(t * 1e9)) }
-        try await wait(1); XCTAssertTrue(s.controllers == [port], "found without setup: \(s.controllers)")
+        try await until("the controller, found without setup") { s.controllers == [port] }; try await wait(0.5)
         await s.startRecording(); XCTAssertTrue(s.isRecording); let t0 = mach_absolute_time()
-        try await wait(0.5); let on = Double(mach_absolute_time() - t0) * Studio.hostToSeconds; send([0x90, 64, 90]); try await wait(0.5); let off = Double(mach_absolute_time() - t0) * Studio.hostToSeconds; send([0x80, 64, 0]); try await wait(0.3)
+        try await wait(0.5); let on = Double(mach_absolute_time() - t0) * Studio.hostToSeconds; send([0x90, 64, 90]); try await wait(0.5); let off = Double(mach_absolute_time() - t0) * Studio.hostToSeconds; send([0x80, 64, 0]); try await wait(0.3); let slot = s.engine.slot(s.project.tracks[1].id); try await until("the note", within: 2) { s.midi.recorded(slot)?.takes.isEmpty == false }
         XCTAssertGreaterThan(s.live.tick, 3_000, "the playhead moves"); s.stopRecording()
         let clip = try XCTUnwrap(s.project.tracks[1].clips.first), n = try XCTUnwrap(clip.soundingNotes.first)
         let at = Double(s.project.samples(clip.start + n.start)) / sampleRate, held = Double(s.project.samples(n.length)) / sampleRate

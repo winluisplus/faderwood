@@ -57,16 +57,17 @@ extension Project {
             tracks.indices.contains(i + trackDelta) && tracks[i + trackDelta].accepts(c)
         }
         for i in tracks.indices { tracks[i].clips.removeAll { ids.contains($0.id) } }
-        for (i, var c) in moving { c.start += delta; tracks[i + (fits ? trackDelta : 0)].clips.append(c) }
+        let now = self
+        for (i, c) in moving { tracks[i + (fits ? trackDelta : 0)].clips.append(now.placed(c, at: c.start + delta, from: now)) }
     }
     @discardableResult
     public mutating func duplicateClips(_ ids: Set<UUID>) -> Set<UUID> {
         let chosen = tracks.flatMap(\.clips).filter { ids.contains($0.id) }
         guard let a = chosen.map(\.start).min(), let b = chosen.map(\.end).max() else { return [] }
-        var made: Set<UUID> = []
+        var made: Set<UUID> = []; let now = self
         for i in tracks.indices {
             for c in tracks[i].clips where ids.contains(c.id) {
-                let n = c.copy(at: c.start + b - a); made.insert(n.id); tracks[i].clips.append(n)
+                let to = c.start + b - a, n = now.placed(c, at: to, from: now).copy(at: to); made.insert(n.id); tracks[i].clips.append(n)
             }
         }
         return made
@@ -76,32 +77,21 @@ extension Project {
     }
 
     public mutating func trimClip(_ id: UUID, start newStart: Int, audioFrames: Int? = nil) {
-        let perTick = samplesPerTick
+        let now = self
         withClip(id) { c in
-            var start = min(max(newStart, 0), c.end - 60)
-            var d = start - c.start
-            if let loop = c.loopLength {
-                c.loopPhase = ((c.loopPhase + d) % loop + loop) % loop
-            } else {
-                switch c.content {
-                case .audio(var a):
-                    let perTick = perTick / a.stretch
-                    let least = -Int(Double(a.offset) / perTick)   // cannot reveal audio before the file starts
-                    d = max(d, least); start = c.start + d
-                    a.offset = max(0, a.offset + Int((Double(d) * perTick).rounded())); c.content = .audio(a)
-                case .midi(var n): for i in n.indices { n[i].start -= d }; c.content = .midi(n)
-                case .pattern: break
-                }
-            }
+            let start = min(max(newStart, 0), c.end - 60), d = start - c.start
+            if c.isAudio { c = now.reopened(c, at: start); return }
+            if let loop = c.loopLength { c.loopPhase = ((c.loopPhase + d) % loop + loop) % loop }
+            else if case .midi(var n) = c.content { for i in n.indices { n[i].start -= d }; c.content = .midi(n) }
             c.length = c.end - start; c.start = start
         }
     }
     public mutating func trimClip(_ id: UUID, end newEnd: Int, audioFrames: Int? = nil) {
-        let perTick = samplesPerTick
+        let now = self
         withClip(id) { c in
             var end = max(newEnd, c.start + 60)
             if c.loopLength == nil, case .audio(let a) = c.content, let total = audioFrames {
-                end = min(end, c.start + max(60, Int(Double(total - a.offset) * a.stretch / perTick)))
+                end = min(end, c.start + max(60, Int(now.time(c).exactTicks(Double(total - a.offset) * a.stretch) + 1e-6)))
             }
             c.length = end - c.start
         }
@@ -123,24 +113,22 @@ extension Project {
     @discardableResult
     public mutating func splitClips(_ ids: Set<UUID>, at tick: Int) -> Set<UUID> {
         var made: Set<UUID> = []
-        let perTick = samplesPerTick
+        let now = self
         for t in tracks.indices {
             for i in tracks[t].clips.indices where ids.contains(tracks[t].clips[i].id) {
                 let whole = tracks[t].clips[i], cut = tick - whole.start
                 guard cut > 0, cut < whole.length else { continue }
-                var left = whole, right = whole.copy(at: tick)
+                var left = whole, right = whole.isAudio ? now.reopened(whole, at: tick).copy(at: tick) : whole.copy(at: tick)
                 left.length = cut; right.length = whole.length - cut
-                if let loop = whole.loopLength { right.loopPhase = (whole.loopPhase + cut) % loop }
+                if let loop = whole.loopLength, !whole.isAudio { right.loopPhase = (whole.loopPhase + cut) % loop }
                 switch whole.content {
                 case .midi(let notes) where whole.loopLength == nil:
                     left.content = .midi(notes.filter { $0.start < cut }.map { n in
                         var m = n; m.length = min(n.length, cut - n.start); return m })
                     right.content = .midi(notes.filter { $0.start >= cut }.map { n in var m = n; m.id = UUID(); m.start -= cut; return m })
                 case .audio(let a):
-                    var l = a, r = a
-                    if whole.loopLength == nil { r.offset += Int((Double(cut) * perTick / a.stretch).rounded()) }
-                    l.fadeOut = 0; r.fadeIn = 0
-                    left.content = .audio(l); right.content = .audio(r)
+                    var l = a; l.fadeOut = 0; left.content = .audio(l)
+                    if case .audio(var r) = right.content { r.fadeIn = 0; right.content = .audio(r) }
                 default: break
                 }
                 tracks[t].clips[i] = left; tracks[t].clips.append(right); made.insert(right.id)
@@ -151,24 +139,14 @@ extension Project {
 
     /// Changes how long an audio clip lasts without changing its pitch. The clip keeps its start and what it contains.
     public mutating func stretchClip(_ id: UUID, to stretch: Double) {
+        let now = self
         withClip(id) { c in
             guard case .audio(var a) = c.content, stretch.isFinite else { return }
-            let s = min(max(stretch, AudioContent.stretchRange.lowerBound), AudioContent.stretchRange.upperBound), k = s / a.stretch
-            func scaled(_ t: Int) -> Int { Int((Double(t) * k).rounded()) }
+            let s = min(max(stretch, AudioContent.stretchRange.lowerBound), AudioContent.stretchRange.upperBound), k = s / a.stretch, t = now.time(c)
+            func scaled(_ x: Int) -> Int { t.ticks(t.frames(x) * k) }
             c.length = max(1, scaled(c.length)); c.loopLength = c.loopLength.map { max(1, scaled($0)) }; c.loopPhase = scaled(c.loopPhase)
             a.stretch = s; c.content = .audio(a)
         }
-    }
-
-    /// Notes and automation follow the beat; recorded audio keeps its real duration unless the clip follows the tempo.
-    public mutating func setTempo(_ bpm: Double) {
-        let bpm = min(max(bpm, 30), 300), ratio = bpm / tempo
-        for t in tracks.indices { for c in tracks[t].clips.indices where tracks[t].clips[c].isAudio {
-            if case .audio(var a) = tracks[t].clips[c].content, a.followsTempo { a.stretch = min(max(a.stretch / ratio, 1 / 32), 32); tracks[t].clips[c].content = .audio(a); continue }
-            tracks[t].clips[c].length = max(1, Int((Double(tracks[t].clips[c].length) * ratio).rounded()))
-            if let l = tracks[t].clips[c].loopLength { tracks[t].clips[c].loopLength = max(1, Int((Double(l) * ratio).rounded())) }
-        } }
-        tempo = bpm
     }
 
     public mutating func setAutomation(_ track: UUID, _ target: AutomationTarget, _ edit: (inout [AutomationPoint]) -> Void) {
