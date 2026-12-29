@@ -64,10 +64,11 @@ public struct AudioContent: Codable, Equatable, Sendable {
     public var cents = 0
     public var stretch = 1.0       // how long it lasts compared with the recording: 2 = twice as long
     public var followsTempo = false
+    public var tuning: [SungNote] = []  // empty until a note is changed
     public init(file: String, offset: Int = 0) { self.file = file; self.offset = offset }
     public static let stretchRange = 0.25...4.0
     /// False when the recording is heard exactly as it was made.
-    public var isProcessed: Bool { transpose != 0 || cents != 0 || abs(stretch - 1) > 1e-6 }
+    public var isProcessed: Bool { transpose != 0 || cents != 0 || abs(stretch - 1) > 1e-6 || isTuned }
 }
 extension AudioContent {
     /// Projects from before format 2 have no pitch or time settings.
@@ -78,6 +79,7 @@ extension AudioContent {
         transpose = try c.decodeIfPresent(Int.self, forKey: .transpose) ?? 0; cents = try c.decodeIfPresent(Int.self, forKey: .cents) ?? 0
         let s = try c.decodeIfPresent(Double.self, forKey: .stretch) ?? 1; stretch = s.isFinite ? min(max(s, 1 / 32), 32) : 1
         followsTempo = try c.decodeIfPresent(Bool.self, forKey: .followsTempo) ?? false
+        tuning = Self.tidied(try c.decodeIfPresent([SungNote].self, forKey: .tuning) ?? [])
     }
 }
 
@@ -188,10 +190,13 @@ public struct Cycle: Codable, Equatable, Sendable {
 }
 
 public struct Project: Codable, Equatable, Sendable {
-    /// 2 added pitch and time on audio clips, 3 tempo and time signature changes. A project is saved with the lowest that fits, so older versions can open it.
-    public static let newestFormat = 3
+    /// 2 added pitch and time on audio clips, 3 tempo and time signature changes, 4 tuned notes. A project is saved with the lowest that fits, so older versions can open it.
+    public static let newestFormat = 4
     public var formatVersion = 1
-    var neededFormat: Int { !tempoChanges.isEmpty || !signatureChanges.isEmpty ? 3 : tracks.contains { $0.clips.contains { if case .audio(let a) = $0.content { return a.isProcessed || a.followsTempo } else { return false } } } ? 2 : 1 }
+    var neededFormat: Int {
+        if tracks.contains(where: { $0.clips.contains { if case .audio(let a) = $0.content { return !a.tuning.isEmpty } else { return false } } }) { return 4 }
+        return !tempoChanges.isEmpty || !signatureChanges.isEmpty ? 3 : tracks.contains { $0.clips.contains { if case .audio(let a) = $0.content { return a.isProcessed || a.followsTempo } else { return false } } } ? 2 : 1
+    }
     public var tempo = 120.0                          // at the start
     public var beatsPerBar = 4, beatUnit = 4
     public internal(set) var tempoChanges: [TempoChange] = []            // sorted, all after the start

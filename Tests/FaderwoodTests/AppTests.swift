@@ -211,6 +211,37 @@ import FaderwoodCore
         }
         let small = Desk(size: NSSize(width: 1080, height: 640)); small.studio.open(small.studio.project.tracks[2].clips[0].id); small.shot("pitch-small"); small.close()
     }
+    func testVoiceIsTunedByHand() throws {
+        let sung = Singer.sing(Singer.melody, seconds: 7)
+        desk { d, s in
+            let wav = d.root.appendingPathComponent("Vocal.wav"); let w = try! WavWriter(wav, rate: 48_000, channels: 1); sung.withUnsafeBufferPointer { try! w.write($0) }; try! w.close()
+            s.importAudio([wav], track: nil, at: 0); for _ in 0..<60 where s.project.tracks.last!.name != "Vocal" { d.settle(0.05) }
+            @MainActor func clip() -> Clip { s.project.tracks.last!.clips[0] }
+            @MainActor func audio() -> AudioContent { if case .audio(let a) = clip().content { return a }; fatalError() }
+            @MainActor func notes() -> [SungNote] { s.sungNotes(clip()) ?? [] }
+            s.open(clip().id); s.tuning = true; d.settle(); d.shot("tune-listening"); for _ in 0..<100 where notes().isEmpty { d.settle(0.05) }; d.settle(0.2)
+            XCTAssertEqual(notes().count, 8); XCTAssertEqual(audio().tuning, []); d.shot("tune-found"); let before = s.project, v = d.find(TuneView.self)
+            @MainActor func at(_ i: Int) -> (CGFloat, CGFloat) { let n = notes()[i], x = 52 + s.editorSpan.x(s.project.ticks(Int64((n.start + n.end) / 2))); return (x, 16 + CGFloat(127 - (n.pitch + n.shift)) * 13 - v.scrollY + 6.5) }
+            // Two rows up from 64.3 lands exactly on 66; Control moves freely; one drag is one undo.
+            v.centre(64); var q = at(3); d.drag(v, q, (q.0, q.1 - 26)); XCTAssertEqual(notes()[3].pitch + notes()[3].shift, 66, accuracy: 1e-9); XCTAssertEqual(s.selectedSung, [notes()[3].id]); XCTAssertEqual(s.project.tracks.last!.clips.count, 1)
+            s.undo(); XCTAssertEqual(s.project, before); d.drag(v, q, (q.0, q.1 - 20), .control); XCTAssertEqual(notes()[3].shift, 20.0 / 13, accuracy: 0.02); s.undo()
+            // Keys: up a semitone, up an octave, and Delete puts it back without touching the clip.
+            d.click(v, q.0, q.1); d.key("", code: 126); XCTAssertEqual(notes()[3].pitch + notes()[3].shift, 65, accuracy: 1e-9); d.key("", code: 125); d.key("", code: 126, .shift); XCTAssertEqual(notes()[3].pitch + notes()[3].shift, 76, accuracy: 0.31)
+            d.key("", code: 51); XCTAssertEqual(audio().tuning, []); d.key("", code: 51); XCTAssertEqual(s.project.tracks.last!.clips.count, 1)
+            // Everything onto C major at once, held steadier, then one note split and joined.
+            s.selectedSung = []; s.tuneScale = Scale(root: 0, minor: false); s.tuneNotes(); for n in notes() { XCTAssertTrue(Scale(root: 0, minor: false).contains(Int((n.pitch + n.shift).rounded()))); XCTAssertEqual(n.pitch + n.shift, (n.pitch + n.shift).rounded(), accuracy: 1e-6) }
+            let id = notes()[3].id, middle = (notes()[3].start + notes()[3].end) / 2; s.splitNote(id, at: middle); XCTAssertEqual(notes().count, 9); XCTAssertEqual(notes()[4].start, middle); s.selectedSung = [middle]; s.nudgeNotes(2); d.settle(); q = at(4); XCTAssertNotNil(v.menu(for: NSEvent.mouseEvent(with: .rightMouseDown, location: v.convert(NSPoint(x: q.0, y: q.1), to: nil), modifierFlags: [], timestamp: 0, windowNumber: d.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!))
+            for _ in 0..<100 where s.engine.isPreparing(audio()) { d.settle(0.05) }; XCTAssertFalse(s.engine.isPreparing(audio())); d.shot("tune-moved")
+            s.joinNote(id); XCTAssertEqual(notes().count, 8)
+            // Saved with the project and there again when it is opened.
+            let u = d.root.appendingPathComponent("Tuned.faderwood"), kept = audio().tuning; XCTAssertTrue(s.save(to: u)); let again = Studio(root: d.root, live: false); XCTAssertTrue(again.openProject(u)); if case .audio(let a) = again.project.tracks.last!.clips[0].content { XCTAssertEqual(a.tuning, kept) } else { XCTFail() }; again.engine.shutDown()
+            // Looped and stretched, every repeat shows and moves the same notes.
+            s.edit("Loop") { $0.stretchClip(clip().id, to: 0.5); $0.withClip(clip().id) { $0.loopLength = $0.length; $0.length *= 2 } }; for _ in 0..<100 where s.engine.isPreparing(clip(), in: s.project) { d.settle(0.05) }; d.settle(); d.shot("tune-loop"); XCTAssertEqual(notes().count, 8)
+            let n = notes()[3], again2 = s.project.ticks(Int64(Double(n.start + n.end) / 4)) + clip().loopLength!, xx = 52 + s.editorSpan.x(again2), yy = 16 + CGFloat(127 - (n.pitch + n.shift)) * 13 - v.scrollY + 6.5, was = n.shift
+            d.drag(v, (xx, yy), (xx, yy - 13 * 3)); XCTAssertGreaterThan(notes()[3].shift, was + 1, "a repeat can be dragged too")
+        }
+        let small = Desk(size: NSSize(width: 1080, height: 640)); small.studio.tuning = true; small.studio.open(small.studio.project.tracks[2].clips[0].id); small.settle(1); small.shot("tune-small"); small.close()
+    }
     func testPadsSelectTracks() throws {
         desk { d, s in
             let ids = s.project.tracks.map(\.id), before = s.project

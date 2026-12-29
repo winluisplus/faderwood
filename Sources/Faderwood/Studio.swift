@@ -49,7 +49,7 @@ struct Preferences: Codable {
     @Published private(set) var project = Project()
     @Published var selectedTrack: UUID? { didSet { if selectedTrack != oldValue { route() } } }
     @Published var selectedClips: Set<UUID> = []
-    @Published var openClip: UUID?
+    @Published var openClip: UUID? { didSet { if openClip != oldValue { selectedSung = [] } } }
     @Published var automationShown: [UUID: AutomationTarget] = [:]
     @Published var panel: BottomPanel? = .editor
     @Published var showLibrary = true
@@ -76,6 +76,9 @@ struct Preferences: Codable {
     @Published var soundsRevision = 0             // bumped when something finishes loading
 
     @Published var selectedNotes: Set<UUID> = []
+    @Published var tuning = false                      // an audio clip’s notes are shown instead of its sound
+    @Published var tuneScale: Scale?
+    @Published var selectedSung: Set<Int> = []
     @Published var grid = 240
     @Published var strength = 1.0
     @Published var noteSwing = 0.0

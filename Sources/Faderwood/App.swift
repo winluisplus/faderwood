@@ -122,14 +122,15 @@ struct MenuCommands: SwiftUI.Commands {
         if e.type == .keyUp { if let p = down.removeValue(forKey: e.keyCode) { s.midi.receive(.noteOff(channel: 0, pitch: p)); return true }; return false }
         guard let w = e.window, w.attachedSheet == nil, w.sheetParent == nil, w === window, !(w.firstResponder is NSText) else { return false }
         let flags = e.modifierFlags.intersection([.command, .option, .control]), ch = e.charactersIgnoringModifiers?.lowercased().first
-        let roll = w.firstResponder is PianoRollView
+        let roll = w.firstResponder is PianoRollView, tune = w.firstResponder is TuneView
         if flags == .command {
             switch ch {
             case "c": s.copyClips(); return true
             case "v": s.pasteClips(); return true
             case "x": s.copyClips(); s.deleteClips(); return true
             case "a":
-                if roll, let c = s.openClip.flatMap(s.project.clip), case .midi(let n) = c.content { s.selectedNotes = Set(n.map(\.id)) } else { s.selectedClips = Set(s.project.tracks.flatMap(\.clips).map(\.id)) }
+                if tune { s.selectedSung = Set((s.openClip.flatMap(s.project.clip).flatMap(s.sungNotes) ?? []).map(\.id)) }
+                else if roll, let c = s.openClip.flatMap(s.project.clip), case .midi(let n) = c.content { s.selectedNotes = Set(n.map(\.id)) } else { s.selectedClips = Set(s.project.tracks.flatMap(\.clips).map(\.id)) }
                 return true
             default: return false
             }
@@ -143,11 +144,12 @@ struct MenuCommands: SwiftUI.Commands {
         case 49: if !e.isARepeat { s.togglePlay() }; return true
         case 36: s.seek(0); return true
         case 51, 117:
-            if roll, !s.selectedNotes.isEmpty, let id = s.openClip { let n = s.selectedNotes; s.edit("Delete Notes") { $0.withClip(id) { $0.editNotes { $0.removeAll { n.contains($0.id) } } } }; s.selectedNotes = [] } else { s.deleteClips() }
+            if tune { s.restoreNotes() } else if roll, !s.selectedNotes.isEmpty, let id = s.openClip { let n = s.selectedNotes; s.edit("Delete Notes") { $0.withClip(id) { $0.editNotes { $0.removeAll { n.contains($0.id) } } } }; s.selectedNotes = [] } else { s.deleteClips() }
             return true
         case 123, 124, 125, 126:
             let side = e.keyCode == 123 ? -1 : e.keyCode == 124 ? 1 : 0, up = e.keyCode == 126 ? 1 : e.keyCode == 125 ? -1 : 0
-            if roll, !s.selectedNotes.isEmpty, let id = s.openClip {
+            if tune, up != 0, !s.selectedSung.isEmpty { s.nudgeNotes(up * (e.modifierFlags.contains(.shift) ? 12 : 1)) }
+            else if roll, !s.selectedNotes.isEmpty, let id = s.openClip {
                 let n = s.selectedNotes, g = max(s.grid, 10), leap = e.modifierFlags.contains(.shift) ? 12 : 1
                 s.edit("Move Notes") { $0.withClip(id) { $0.editNotes { a in for i in a.indices where n.contains(a[i].id) { a[i].start = max(0, a[i].start + side * g); a[i].pitch += up * leap } } } }
             } else if side != 0 { s.seek(s.live.tick + side * s.project.bar(at: s.live.tick - (side < 0 ? 1 : 0)).length) }

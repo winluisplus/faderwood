@@ -2,35 +2,24 @@ import AppKit
 import FaderwoodCore
 import SwiftUI
 
-final class PianoRollView: StudioView {
-    private let keys: CGFloat = 52, velocity: CGFloat = 58, top: CGFloat = 16, row: CGFloat = 13
-    private var scrollY: CGFloat = 0, placed: UUID?
-    private enum Drag { case none, move(CGPoint, [Note]), size(CGPoint, [Note]), select(CGPoint, Set<UUID>), velocity, key(Int) }
-    private var drag = Drag.none, band: NSRect?
-    init(_ s: Studio) { super.init(s, span: s.editorSpan) }
-    required init?(coder: NSCoder) { fatalError() }
-
-    private var clip: Clip? { studio.openClip.flatMap(studio.project.clip) }
-    private var notes: [Note] { if case .midi(let n)? = clip?.content { return n }; return [] }
-    private func x(_ t: Int) -> CGFloat { keys + span.x(t) }
-    private func tick(_ x: CGFloat) -> Int { span.tick(x - keys) }
+/// What the editors with a keyboard down the side share: rows of semitones, bar lines and scrolling.
+class PitchView: StudioView {
+    let keys: CGFloat = 52, top: CGFloat = 16, row: CGFloat = 13
+    var below: CGFloat { 0 }
+    var scrollY: CGFloat = 0
+    var plot: NSRect { NSRect(x: keys, y: top, width: bounds.width - keys, height: bounds.height - top - below) }
     override var headX: CGFloat { let v = x(studio.live.tick); return v < keys ? -1 : v }
-    private var plot: NSRect { NSRect(x: keys, y: top, width: bounds.width - keys, height: bounds.height - top - velocity) }
-    private func y(_ p: Int) -> CGFloat { top + CGFloat(127 - p) * row - scrollY }
-    private func pitch(_ y: CGFloat) -> Int { min(max(127 - Int(((y - top + scrollY) / row).rounded(.down)), 0), 127) }
-    private func rect(_ n: Note, _ c: Clip) -> NSRect { NSRect(x: x(c.start + n.start), y: y(n.pitch), width: max(CGFloat(n.length) * span.pointsPerTick - 1, 3), height: row - 1) }
-    private func place() {
-        guard let c = clip, placed != c.id, bounds.height > 40 else { return }
-        placed = c.id; let p = notes.map(\.pitch), mid = p.isEmpty ? 60 : (p.min()! + p.max()!) / 2
-        scrollY = CGFloat(127 - mid) * row - plot.height / 2; clamp()
+    func x(_ t: Int) -> CGFloat { keys + span.x(t) }
+    func tick(_ x: CGFloat) -> Int { span.tick(x - keys) }
+    func y(_ p: Int) -> CGFloat { top + CGFloat(127 - p) * row - scrollY }
+    func pitch(_ y: CGFloat) -> Int { min(max(127 - Int(((y - top + scrollY) / row).rounded(.down)), 0), 127) }
+    func clamp() { scrollY = min(max(scrollY, 0), max(128 * row - plot.height, 0)) }
+    func centre(_ p: CGFloat) { scrollY = (127 - p) * row - plot.height / 2; clamp() }
+    override func scrollWheel(with e: NSEvent) {
+        if e.modifierFlags.contains(.command) || abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY) || e.modifierFlags.contains(.shift) { super.scrollWheel(with: e); return }
+        scrollY -= e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 1 : 12); clamp(); needsDisplay = true
     }
-    private func clamp() { scrollY = min(max(scrollY, 0), max(128 * row - plot.height, 0)) }
-    override func layout() { super.layout(); place(); clamp() }
-
-    override func draw(_ d: NSRect) {
-        place(); guard let c = clip else { return }
-        let g = NSGraphicsContext.current!.cgContext, color = Theme.track(studio.project.track(ofClip: c.id)?.color ?? 0)
-        Theme.well.setFill(); bounds.fill()
+    func drawGrid(_ g: CGContext) {
         g.saveGState(); NSBezierPath(rect: plot).addClip()
         for p in pitch(plot.maxY)...pitch(plot.minY) {
             if ![1, 3, 6, 8, 10].contains(p % 12) { Theme.window.setFill(); NSRect(x: keys, y: y(p), width: plot.width, height: row).fill() }
@@ -47,6 +36,43 @@ final class PianoRollView: StudioView {
             }
             b = studio.project.bar(at: b.end)
         }
+    }
+    func drawKeys(_ g: CGContext, _ color: NSColor) {
+        Theme.panel.setFill(); NSRect(x: 0, y: 0, width: keys, height: bounds.height).fill()
+        g.saveGState(); NSBezierPath(rect: NSRect(x: 0, y: top, width: keys, height: plot.height)).addClip()
+        for p in pitch(plot.maxY)...pitch(plot.minY) {
+            let black = [1, 3, 6, 8, 10].contains(p % 12), lit = studio.held.contains(p)
+            (lit ? color : black ? Theme.well : Theme.text).setFill(); NSRect(x: 0, y: y(p), width: keys - 1, height: row - 0.5).fill()
+            if p % 12 == 0 { label(pitchName(p), NSRect(x: 26, y: y(p) - 1, width: 26, height: row), Theme.well, Theme.nsValue) }
+        }
+        g.restoreGState()
+    }
+}
+
+final class PianoRollView: PitchView {
+    private let velocity: CGFloat = 58
+    override var below: CGFloat { velocity }
+    private var placed: UUID?
+    private enum Drag { case none, move(CGPoint, [Note]), size(CGPoint, [Note]), select(CGPoint, Set<UUID>), velocity, key(Int) }
+    private var drag = Drag.none, band: NSRect?
+    init(_ s: Studio) { super.init(s, span: s.editorSpan) }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var clip: Clip? { studio.openClip.flatMap(studio.project.clip) }
+    private var notes: [Note] { if case .midi(let n)? = clip?.content { return n }; return [] }
+    private func rect(_ n: Note, _ c: Clip) -> NSRect { NSRect(x: x(c.start + n.start), y: y(n.pitch), width: max(CGFloat(n.length) * span.pointsPerTick - 1, 3), height: row - 1) }
+    private func place() {
+        guard let c = clip, placed != c.id, bounds.height > 40 else { return }
+        placed = c.id; let p = notes.map(\.pitch), mid = p.isEmpty ? 60 : (p.min()! + p.max()!) / 2
+        centre(CGFloat(mid))
+    }
+    override func layout() { super.layout(); place(); clamp() }
+
+    override func draw(_ d: NSRect) {
+        place(); guard let c = clip else { return }
+        let g = NSGraphicsContext.current!.cgContext, color = Theme.track(studio.project.track(ofClip: c.id)?.color ?? 0)
+        Theme.well.setFill(); bounds.fill()
+        drawGrid(g)
         // Outside the clip nothing plays.
         Theme.well.withAlphaComponent(0.6).setFill()
         let end = c.start + min(c.loopLength ?? c.length, c.length)
@@ -69,15 +95,8 @@ final class PianoRollView: StudioView {
             let h = CGFloat(n.velocity) / 127 * (velocity - 12); (studio.selectedNotes.contains(n.id) ? .white : color).setFill()
             NSRect(x: q, y: bounds.height - h - 2, width: 2, height: h).fill(); NSBezierPath(ovalIn: NSRect(x: q - 2, y: bounds.height - h - 5, width: 6, height: 6)).fill()
         }
-        Theme.panel.setFill(); NSRect(x: 0, y: 0, width: keys, height: bounds.height).fill()
+        drawKeys(g, color)
         label("Velocity", NSRect(x: 5, y: base + 6, width: keys, height: 14), Theme.secondary, Theme.nsValue)
-        g.saveGState(); NSBezierPath(rect: NSRect(x: 0, y: top, width: keys, height: plot.height)).addClip()
-        for p in pitch(plot.maxY)...pitch(plot.minY) {
-            let black = [1, 3, 6, 8, 10].contains(p % 12), lit = studio.held.contains(p)
-            (lit ? color : black ? Theme.well : Theme.text).setFill(); NSRect(x: 0, y: y(p), width: keys - 1, height: row - 0.5).fill()
-            if p % 12 == 0 { label(pitchName(p), NSRect(x: 26, y: y(p) - 1, width: 26, height: row), Theme.well, Theme.nsValue) }
-        }
-        g.restoreGState()
     }
 
     private func hit(_ q: CGPoint) -> (Note, Bool)? {
@@ -135,10 +154,6 @@ final class PianoRollView: StudioView {
         change("Velocity", "velocity") { n in for i in n.indices where ids.contains(n[i].id) { n[i].velocity += d } }
     }
     override func mouseUp(with e: NSEvent) { sounding = nil; drag = .none; band = nil; needsDisplay = true; studio.endEdit() }
-    override func scrollWheel(with e: NSEvent) {
-        if e.modifierFlags.contains(.command) || abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY) || e.modifierFlags.contains(.shift) { super.scrollWheel(with: e); return }
-        scrollY -= e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 1 : 12); clamp(); needsDisplay = true
-    }
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityLabel() -> String? { "Piano roll, \(notes.count) notes, \(studio.selectedNotes.count) selected" }
 }
@@ -245,13 +260,19 @@ struct AudioClipPanel: View {
     private func show() { tempo = String(format: "%.2f", clipTempo).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression) }
     private func commit() { if let v = Double(tempo.replacingOccurrences(of: ",", with: ".")), v > 0, abs(v - clipTempo) > 0.005 { studio.stretch(clip.id, to: v / studio.project.tempo(at: clip.start)); studio.endEdit() }; show(); editing = false }
     private func reset() {
-        studio.edit("Reset Pitch and Time") { p in p.stretchClip(clip.id, to: 1); p.setFollowsTempo(clip.id, false); p.withClip(clip.id) { c in if case .audio(var a) = c.content { a.transpose = 0; a.cents = 0; c.content = .audio(a) } } }
+        studio.edit("Reset Pitch and Time") { p in p.stretchClip(clip.id, to: 1); p.setFollowsTempo(clip.id, false); p.withClip(clip.id) { c in if case .audio(var a) = c.content { a.transpose = 0; a.cents = 0; a.tuning = []; c.content = .audio(a) } } }
     }
     var body: some View {
         let seconds = studio.project.duration(clip) / sampleRate, half = max(seconds / 2, 0.01)
         PanelHeader(title: clip.name) {
+            Picker("Show", selection: $studio.tuning) { Text("Clip").tag(false); Text("Notes").tag(true) }.pickerStyle(.segmented).labelsHidden().fixedSize().help("Change the whole clip, or tune the notes of a voice")
             if studio.engine.isPreparing(clip, in: studio.project) { ProgressView().controlSize(.mini); Text("Processing…").font(Theme.caption).foregroundStyle(Theme.secondary.ui) }
             Spacer()
+            if studio.tuning { TuneControls(clip: clip, audio: audio) } else { clipControls(seconds) }
+        }
+        if studio.tuning { Hosted { TuneView($0) } } else { sound(seconds, half) }
+    }
+    @ViewBuilder private func clipControls(_ seconds: Double) -> some View {
             HStack(spacing: 5) {
                 Text("Clip tempo").foregroundStyle(Theme.secondary.ui).fixedSize()
                 TextField("Clip tempo", text: $tempo).textFieldStyle(.roundedBorder).labelsHidden().frame(width: 58).focused($editing).onSubmit(commit).onChange(of: editing) { if !$0 { commit() } }.onAppear(perform: show).onChange(of: clipTempo) { _ in show() }
@@ -259,7 +280,8 @@ struct AudioClipPanel: View {
             Toggle("Follow tempo", isOn: Binding(get: { audio.followsTempo }, set: { v in studio.edit("Follow Tempo") { $0.setFollowsTempo(clip.id, v) } })).fixedSize().help("Stretch this clip wherever the tempo changes, so it stays on the beat")
             Button("Reset") { reset() }.disabled(!audio.isProcessed && !audio.followsTempo).help("Back to the original pitch and length")
             Text(String(format: "%.2f s", seconds)).font(Theme.value).foregroundStyle(Theme.secondary.ui).fixedSize(); Button("Make Instrument") { studio.makeSampler(from: clip) }
-        }
+    }
+    private func sound(_ seconds: Double, _ half: Double) -> some View {
         HStack(spacing: Theme.pad) {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(66), spacing: Theme.gap), count: 3), spacing: Theme.pad) {
                 Knob(label: "Transpose", value: Double(audio.transpose + 24) / 48, text: audio.transpose == 0 ? "0 st" : String(format: "%+d st", audio.transpose), initial: 0.5, bipolar: true) { v in set("Transpose") { $0.transpose = Int((v * 48).rounded()) - 24 } }

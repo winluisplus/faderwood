@@ -140,6 +140,18 @@ float ov_input_take_peak(OvInput *i);
 int64_t ov_input_dropped(OvInput *i);
 
 float ov_fader_gain(float position);
+
+// One voice: finding its notes and moving them. Not for the audio thread.
+#define OV_VOICE_HOP 240            // samples between two readings of the pitch, 5 ms
+/// Positions are samples of the recording. `pitch` is a MIDI note with a fraction; `shift` is in semitones; `steady` 0...1 takes out the movement within the note.
+typedef struct { int64_t start, end; float pitch, shift, steady; } OvSungNote;
+/// Pitch (0 where there is none) and level in dB at every hop. 0 if there isn't enough memory.
+int ov_voice_track(const OvSource *source, float *pitch, float *level, int32_t count);
+int32_t ov_voice_notes(const float *pitch, const float *level, int32_t count, OvSungNote *out, int32_t most);
+float ov_voice_middle(const float *pitch, int32_t from, int32_t to);
+void ov_voice_shifts(const float *pitch, int32_t count, const OvSungNote *notes, int32_t noteCount, float *shift);
+/// Writes the whole recording, interleaved, with its notes moved. The voice keeps its character: only the spacing of its vibrations changes.
+int ov_voice_retune(const OvSource *source, const float *pitch, int32_t count, const OvSungNote *notes, int32_t noteCount, float *out);
 void ov_prefetch(const OvSource *source, int64_t from, int64_t frames);
 
 #ifdef __OBJC__

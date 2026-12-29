@@ -237,7 +237,7 @@ final class TracksView: StudioView {
     private func changes(_ c: Clip) -> String {
         guard case .audio(let a) = c.content else { return "" }
         if studio.engine.isPreparing(c, in: studio.project) { return "  Processing…" }
-        return (a.transpose != 0 || a.cents != 0 ? "  " + pitchText(a) : "") + (abs(a.stretch - 1) > 0.0005 ? "  " + stretchText(a) : "")
+        return (a.transpose != 0 || a.cents != 0 ? "  " + pitchText(a) : "") + (abs(a.stretch - 1) > 0.0005 ? "  " + stretchText(a) : "") + (a.isTuned ? "  Tuned" : "")
     }
     private func drawWave(_ w: [Float], _ a: AudioContent, _ c: Clip, _ r: NSRect, _ ink: NSColor) {
         let p = studio.project, t = studio.timeline, pieces = p.audioPieces(c), begin = p.exactSamples(Double(c.start)), whole = p.duration(c), gain = Float(pow(10, a.gain / 20)), path = NSBezierPath(), mid = r.midY

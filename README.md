@@ -40,6 +40,7 @@ bass, so you can see how a whole song is put together. [More about it](Examples/
 - Audio, instrument and drum tracks, with looping, trimming, splitting, fades and gain
 - Recording from any input, with count-in, metronome and cycle; each audio pass is kept
 - Piano roll with quantize strength and swing
+- Note-by-note tuning for recorded voices, with vibrato control
 - Tempo and time signature changes anywhere in a song
 - EQ, compressor, drive, chorus, delay, reverb and limiter
 - A synth, four drum kits and the Mac's built-in instruments, with more as free downloads
@@ -114,6 +115,22 @@ are independent, and the original recording is never changed.
   changes.
 - **Stretch by hand:** hold Option and drag the clip's right edge.
 
+## Tune a voice
+
+Double-click a recording of one voice and choose **Notes**. Faderwood finds the notes that were
+sung and shows them on a keyboard, with a line for the exact pitch. The singer's tone stays
+natural, and the original recording is never changed.
+
+- **Move a note:** drag it up or down. It lands on the nearest note; hold Control to move it
+  freely. The arrow keys move the selected notes too, and Shift moves them an octave.
+- **Tune everything at once:** pick the **Scale** of your song and click **Tune All**.
+- **Calm a wavering note:** turn up **Steady**. At 100% the pitch is completely flat.
+- **Put a note back:** double-click it, or press Delete.
+- **Split or join notes:** right-click one.
+
+It works on anything that plays one note at a time, like a voice, bass or flute, but not on chords
+or a full mix. Projects with tuned notes need version 0.4.0 or later.
+
 ## Change tempo and time signature
 
 Click **+** next to the signature, or right-click the ruler, and type the bar where the change
@@ -127,7 +144,7 @@ Projects with changes need this version or later.
 
 ## Not included
 
-Note-by-note pitch correction (like Flex Pitch), stretching parts of a clip separately, loop
+Tuning notes inside chords, stretching parts of a clip separately, loop
 libraries, automatic drummers, notation, surround, video, take comping and opening Logic
 projects. Tempo changes happen at once; gradual speeding up or slowing down needs several small
 changes.

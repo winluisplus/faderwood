@@ -5,7 +5,10 @@ import FaderwoodCore
 /// One processed version of a recording. The original file is never changed.
 struct StretchKey: Hashable, Sendable {
     let file: String, cents: Int, stretch: Int          // stretch in ten-millionths, so rounding never causes a second version
-    init(_ a: AudioContent) { file = a.file; cents = a.transpose * 100 + a.cents; stretch = Int((a.stretch * 1e7).rounded()) }
+    var tuning: [SungNote] = []                         // only the notes that were changed
+    init(_ a: AudioContent) { file = a.file; cents = a.transpose * 100 + a.cents; stretch = Int((a.stretch * 1e7).rounded()); tuning = a.tuning.filter(\.isChanged) }
+    /// The same recording with its notes moved and nothing else.
+    var onlyTuned: StretchKey { var a = AudioContent(file: file); a.tuning = tuning; return StretchKey(a) }
     var ratio: Double { Double(stretch) / 1e7 }
 }
 
@@ -13,7 +16,7 @@ enum Stretcher {
     /// Where the processed version of this exact file is kept. Moving or copying a project keeps its versions valid.
     static func location(_ k: StretchKey, of original: URL, in folder: URL) -> URL {
         let a = try? FileManager.default.attributesOfItem(atPath: original.path)
-        let id = "2|\(k.file)|\(a?[.size] ?? 0)|\((a?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)|\(k.cents)|\(k.stretch)"
+        let id = "2|\(k.file)|\(a?[.size] ?? 0)|\((a?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)|\(k.cents)|\(k.stretch)" + (k.tuning.isEmpty ? "" : "|v1|" + k.tuning.map { "\($0.start),\($0.end),\($0.pitch),\($0.shift),\($0.steady)" }.joined(separator: ";"))
         return folder.appendingPathComponent(SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined() + ".wav")
     }
 

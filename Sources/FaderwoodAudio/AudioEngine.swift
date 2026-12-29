@@ -14,6 +14,7 @@ import FaderwoodDSP
     private var sources: [String: AudioSource] = [:]
     public private(set) var missingFiles: Set<String> = []
     private var stretched: [StretchKey: AudioSource] = [:], failedStretch: Set<StretchKey> = []
+    private var voices: [String: VoiceTrack] = [:], listening: Set<String> = []
     private var queue: [StretchKey] = [], working: [StretchKey: Task<Void, Error>] = [:], settle: Task<Void, Never>?
     private let cache: URL
     /// Problems by instrument or effect id, for the UI to show in place.
@@ -119,11 +120,11 @@ import FaderwoodDSP
     // MARK: Project
 
     public func open(audioFolder: URL) {
-        if audioFolder != self.audioFolder { sources = [:]; missingFiles = []; stretched = [:]; failedStretch = []; queue = []; for t in working.values { t.cancel() } }
+        if audioFolder != self.audioFolder { sources = [:]; missingFiles = []; voices = [:]; listening = []; stretched = [:]; failedStretch = []; queue = []; for t in working.values { t.cancel() } }
         self.audioFolder = audioFolder
     }
     public func forget(file: String) {
-        sources[file] = nil; missingFiles.remove(file); stretched = stretched.filter { $0.key.file != file }; failedStretch = failedStretch.filter { $0.file != file }
+        sources[file] = nil; missingFiles.remove(file); voices[file] = nil; listening.remove(file); stretched = stretched.filter { $0.key.file != file }; failedStretch = failedStretch.filter { $0.file != file }
         for (k, t) in working where k.file == file { t.cancel() }
     }
     public func source(_ file: String) -> AudioSource? {
@@ -131,6 +132,19 @@ import FaderwoodDSP
         guard !missingFiles.contains(file), let u = audioFolder?.appendingPathComponent(file) else { return nil }
         if let s = try? AudioSource(u) { sources[file] = s; return s }
         missingFiles.insert(file); return nil
+    }
+
+    /// The notes sung in a recording. Nil while it is still being listened to; `onChange` tells when it is done.
+    public func voice(_ file: String) -> VoiceTrack? {
+        if let v = voices[file] { return v }
+        guard !listening.contains(file), let s = source(file) else { return nil }
+        listening.insert(file)
+        Task { [weak self] in
+            let v = await Task.detached(priority: .userInitiated) { VoiceTrack(s) }.value
+            guard let self, self.sources[file] === s else { return }
+            self.voices[file] = v; self.listening.remove(file); self.onChange?()
+        }
+        return nil
     }
 
     // MARK: Pitch and time
@@ -167,10 +181,10 @@ import FaderwoodDSP
     private func work() {
         while working.count < 2, let k = queue.popLast() {
             guard let s = source(k.file) else { continue }
-            let folder = cache, to = Stretcher.location(k, of: s.url, in: folder), opened = audioFolder
+            let folder = cache, to = Stretcher.location(k, of: s.url, in: folder), opened = audioFolder, voice = voices[k.file]
             let job = Task.detached(priority: .userInitiated) {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                try Stretcher.render(s, ratio: k.ratio, cents: Double(k.cents), to: to)
+                try Stretcher.prepare(k, from: s, voice: voice, in: folder, to: to)
             }
             working[k] = job
             Task { [weak self] in
