@@ -17,7 +17,7 @@ final class SnapshotBox {
 
     struct Options { var metronome = true, monitoring = true, cycle = true, audibleOnly: UUID? }
 
-    init(_ p: Project, slots: [UUID: Int], nodes: [UUID: RuntimeNode], sources: [String: AudioSource], options: Options = Options()) {
+    init(_ p: Project, slots: [UUID: Int], nodes: [UUID: RuntimeNode], audio: (AudioContent) -> AudioSource?, options: Options = Options()) {
         raw = .allocate(capacity: 1); raw.initialize(to: OvSnapshot())
         var tracks: [OvTrack] = []
         let quarter = sampleRate * 60 / p.tempo
@@ -47,14 +47,14 @@ final class SnapshotBox {
             var notes: [OvNote] = [], regions: [OvRegion] = []
             for c in t.clips where !c.muted {
                 if case .audio(let a) = c.content {
-                    guard let s = sources[a.file] else { continue }
+                    guard let s = audio(a) else { continue }
                     keep.append(s)
                     for pass in c.passes {
                         let whole = c.loopLength ?? c.length
                         let from = max(pass, 0), to = min(pass + whole, c.length); guard to > from else { continue }
                         let start = p.samples(c.start + from), length = p.samples(c.start + to) - start
                         let seam = c.loopLength == nil ? 0 : 96.0 / sampleRate       // avoids a click where a loop repeats
-                        regions.append(OvRegion(start: start, length: length, offset: Int64(a.offset) + p.samples(from - pass),
+                        regions.append(OvRegion(start: start, length: length, offset: Int64((Double(a.offset) * a.stretch).rounded()) + p.samples(from - pass),
                                                 fadeIn: Int64((from == 0 ? a.fadeIn : seam) * sampleRate), fadeOut: Int64((to == c.length ? a.fadeOut : seam) * sampleRate),
                                                 gain: Float(pow(10, a.gain / 20)), source: s.raw))
                     }

@@ -85,6 +85,7 @@ extension Project {
             } else {
                 switch c.content {
                 case .audio(var a):
+                    let perTick = perTick / a.stretch
                     let least = -Int(Double(a.offset) / perTick)   // cannot reveal audio before the file starts
                     d = max(d, least); start = c.start + d
                     a.offset = max(0, a.offset + Int((Double(d) * perTick).rounded())); c.content = .audio(a)
@@ -100,7 +101,7 @@ extension Project {
         withClip(id) { c in
             var end = max(newEnd, c.start + 60)
             if c.loopLength == nil, case .audio(let a) = c.content, let total = audioFrames {
-                end = min(end, c.start + max(60, Int(Double(total - a.offset) / perTick)))
+                end = min(end, c.start + max(60, Int(Double(total - a.offset) * a.stretch / perTick)))
             }
             c.length = end - c.start
         }
@@ -137,7 +138,7 @@ extension Project {
                     right.content = .midi(notes.filter { $0.start >= cut }.map { n in var m = n; m.id = UUID(); m.start -= cut; return m })
                 case .audio(let a):
                     var l = a, r = a
-                    if whole.loopLength == nil { r.offset += Int((Double(cut) * perTick).rounded()) }
+                    if whole.loopLength == nil { r.offset += Int((Double(cut) * perTick / a.stretch).rounded()) }
                     l.fadeOut = 0; r.fadeIn = 0
                     left.content = .audio(l); right.content = .audio(r)
                 default: break
@@ -148,10 +149,22 @@ extension Project {
         return made
     }
 
-    /// Notes and automation follow the beat; recorded audio keeps its real duration.
+    /// Changes how long an audio clip lasts without changing its pitch. The clip keeps its start and what it contains.
+    public mutating func stretchClip(_ id: UUID, to stretch: Double) {
+        withClip(id) { c in
+            guard case .audio(var a) = c.content, stretch.isFinite else { return }
+            let s = min(max(stretch, AudioContent.stretchRange.lowerBound), AudioContent.stretchRange.upperBound), k = s / a.stretch
+            func scaled(_ t: Int) -> Int { Int((Double(t) * k).rounded()) }
+            c.length = max(1, scaled(c.length)); c.loopLength = c.loopLength.map { max(1, scaled($0)) }; c.loopPhase = scaled(c.loopPhase)
+            a.stretch = s; c.content = .audio(a)
+        }
+    }
+
+    /// Notes and automation follow the beat; recorded audio keeps its real duration unless the clip follows the tempo.
     public mutating func setTempo(_ bpm: Double) {
         let bpm = min(max(bpm, 30), 300), ratio = bpm / tempo
         for t in tracks.indices { for c in tracks[t].clips.indices where tracks[t].clips[c].isAudio {
+            if case .audio(var a) = tracks[t].clips[c].content, a.followsTempo { a.stretch = min(max(a.stretch / ratio, 1 / 32), 32); tracks[t].clips[c].content = .audio(a); continue }
             tracks[t].clips[c].length = max(1, Int((Double(tracks[t].clips[c].length) * ratio).rounded()))
             if let l = tracks[t].clips[c].loopLength { tracks[t].clips[c].loopLength = max(1, Int((Double(l) * ratio).rounded())) }
         } }

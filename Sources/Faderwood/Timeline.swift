@@ -112,7 +112,7 @@ final class RulerView: StudioView {
 }
 
 final class TracksView: StudioView {
-    enum Grip { case body, left, right, loop }
+    enum Grip { case body, left, right, loop, stretch }
     private enum Drag { case none, clips(start: CGPoint, before: Project, row: Int, copied: Bool), trim(UUID, Grip), select(CGPoint, Set<UUID>), point(UUID, AutomationTarget, UUID) }
     private var drag = Drag.none, band: NSRect?, dropRow: Int?
 
@@ -171,6 +171,7 @@ final class TracksView: StudioView {
         case .audio(let a):
             if studio.engine.missingFiles.contains(a.file) { label("File missing. Right-click to locate it.", inner.insetBy(dx: 6, dy: 10), Theme.text) }
             else if let w = studio.waveform(a.file) { drawWave(w, a, c, inner, ink) }
+            if studio.engine.hasFailed(a) { label("Couldn’t change pitch or time. Check the free disk space.", inner.insetBy(dx: 6, dy: 10), Theme.text) }
         case .midi, .pattern:
             let notes = c.soundingNotes; guard let lo = notes.map(\.pitch).min(), let hi = notes.map(\.pitch).max() else { break }
             let span = CGFloat(max(hi - lo, 11) + 1), h = max(inner.height / span, 2); ink.setFill()
@@ -180,16 +181,22 @@ final class TracksView: StudioView {
             }
         }
         for pass in c.passes where pass > 0 { Theme.well.setFill(); let x = r.minX + CGFloat(pass) * t.pointsPerTick; NSRect(x: x, y: r.minY, width: 1, height: r.height).fill() }
-        let name = (c.loopLength != nil && !c.isPattern ? "↻ " : "") + (c.muted ? "Muted: " : "") + c.name
+        let name = (c.loopLength != nil && !c.isPattern ? "↻ " : "") + (c.muted ? "Muted: " : "") + c.name + changes(c)
         let left = max(r.minX, 0); label(name, NSRect(x: left + 5, y: r.minY + 1, width: max(r.maxX - left - 8, 0), height: 14), Theme.well, Theme.nsStrong)
         if on { Theme.text.setStroke(); let o = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4); o.lineWidth = 1; o.stroke() }
+    }
+    /// What was done to a recording, after its name.
+    private func changes(_ c: Clip) -> String {
+        guard case .audio(let a) = c.content, a.isProcessed else { return "" }
+        if studio.engine.isPreparing(a) { return "  Processing…" }
+        return (a.transpose != 0 || a.cents != 0 ? "  " + pitchText(a) : "") + (abs(a.stretch - 1) > 0.0005 ? "  " + stretchText(a) : "")
     }
     private func drawWave(_ w: [Float], _ a: AudioContent, _ c: Clip, _ r: NSRect, _ ink: NSColor) {
         let per = studio.project.samplesPerTick / Double(studio.timeline.pointsPerTick), gain = Float(pow(10, a.gain / 20)), path = NSBezierPath(), mid = r.midY
         let loop = c.loopLength.map { Double($0) * studio.project.samplesPerTick }, phase = Double(c.loopPhase) * studio.project.samplesPerTick, whole = Double(c.length) * studio.project.samplesPerTick
         for x in stride(from: max(r.minX, 0).rounded(), to: min(r.maxX, bounds.width), by: 1) {
             let at = Double(x - r.minX) * per; var f = at + phase; if let loop { f = f.truncatingRemainder(dividingBy: loop) }
-            let i = Int((f + Double(a.offset)) / 256), j = max(i + 1, Int((f + per + Double(a.offset)) / 256)); guard i >= 0, i < w.count else { continue }
+            let i = Int((f / a.stretch + Double(a.offset)) / 256), j = max(i + 1, Int(((f + per) / a.stretch + Double(a.offset)) / 256)); guard i >= 0, i < w.count else { continue }
             var v = (w[i..<min(j, w.count)].max() ?? 0) * gain
             if a.fadeIn > 0 { v *= Float(min(at / (a.fadeIn * sampleRate), 1)) }
             if a.fadeOut > 0 { v *= Float(min((whole - at) / (a.fadeOut * sampleRate), 1)) }
@@ -227,7 +234,7 @@ final class TracksView: StudioView {
             if e.clickCount == 2 { studio.open(c.id); return }
             if e.modifierFlags.contains(.shift) { studio.selectedClips.formSymmetricDifference([c.id]) } else if !studio.selectedClips.contains(c.id) { studio.selectedClips = [c.id] }
             if studio.openClip != nil, studio.selectedClips.count == 1 { studio.openClip = c.id }
-            drag = grip == .body ? .clips(start: q, before: studio.project, row: i, copied: false) : .trim(c.id, grip)
+            drag = grip == .body ? .clips(start: q, before: studio.project, row: i, copied: false) : .trim(c.id, grip != .left && c.isAudio && e.modifierFlags.contains(.option) ? .stretch : grip)
         } else {
             if e.clickCount == 2 { studio.newClip(on: tr.id, at: studio.timeline.tick(q.x)); return }
             if !e.modifierFlags.contains(.shift) { studio.selectedClips = [] }
@@ -258,10 +265,12 @@ final class TracksView: StudioView {
             studio.edit("Move", key: "clipdrag") { p in p = before; p.moveClips(ids, by: d, trackDelta: rowNow - r) }
         case .trim(let id, let g):
             let at = snapped(t.tick(q.x), e)
+            if g == .stretch { studio.stretch(id, endingAt: at); return }
             studio.edit(g == .loop ? "Loop" : "Trim", key: "trim") { p in
                 switch g {
                 case .left: p.trimClip(id, start: at)
                 case .right: p.trimClip(id, end: at, audioFrames: self.frames(id))
+                case .stretch: break
                 case .loop: p.loopClip(id, to: at)
                 case .body: break
                 }

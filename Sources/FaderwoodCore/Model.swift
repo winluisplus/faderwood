@@ -56,11 +56,29 @@ public struct DrumPattern: Codable, Equatable, Sendable {
 
 public struct AudioContent: Codable, Equatable, Sendable {
     public var file: String        // name inside the project's Audio folder
-    public var offset: Int         // frames at 48 kHz
+    public var offset: Int         // frames of the original recording at 48 kHz
     public var gain = 0.0          // dB
     public var fadeIn = 0.0        // seconds
     public var fadeOut = 0.0
+    public var transpose = 0       // semitones
+    public var cents = 0
+    public var stretch = 1.0       // how long it lasts compared with the recording: 2 = twice as long
+    public var followsTempo = false
     public init(file: String, offset: Int = 0) { self.file = file; self.offset = offset }
+    public static let stretchRange = 0.25...4.0
+    /// False when the recording is heard exactly as it was made.
+    public var isProcessed: Bool { transpose != 0 || cents != 0 || abs(stretch - 1) > 1e-6 }
+}
+extension AudioContent {
+    /// Projects from before format 2 have no pitch or time settings.
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        self.init(file: try c.decode(String.self, forKey: .file), offset: try c.decode(Int.self, forKey: .offset))
+        gain = try c.decode(Double.self, forKey: .gain); fadeIn = try c.decode(Double.self, forKey: .fadeIn); fadeOut = try c.decode(Double.self, forKey: .fadeOut)
+        transpose = try c.decodeIfPresent(Int.self, forKey: .transpose) ?? 0; cents = try c.decodeIfPresent(Int.self, forKey: .cents) ?? 0
+        let s = try c.decodeIfPresent(Double.self, forKey: .stretch) ?? 1; stretch = s.isFinite ? min(max(s, 1 / 32), 32) : 1
+        followsTempo = try c.decodeIfPresent(Bool.self, forKey: .followsTempo) ?? false
+    }
 }
 
 public enum ClipContent: Codable, Equatable, Sendable {
@@ -170,7 +188,10 @@ public struct Cycle: Codable, Equatable, Sendable {
 }
 
 public struct Project: Codable, Equatable, Sendable {
+    /// 2 added pitch and time on audio clips. Projects that don’t use them are still saved as 1, which older versions open.
+    public static let newestFormat = 2
     public var formatVersion = 1
+    var neededFormat: Int { tracks.contains { $0.clips.contains { if case .audio(let a) = $0.content { return a.isProcessed || a.followsTempo } else { return false } } } ? 2 : 1 }
     public var tempo = 120.0
     public var beatsPerBar = 4, beatUnit = 4
     public var tracks: [Track] = []

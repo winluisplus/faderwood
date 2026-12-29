@@ -215,7 +215,7 @@ struct EditorPanel: View {
                         Button("Clear") { studio.edit("Clear Pattern") { $0.withClip(c.id) { $0.editPattern { for i in $0.lanes.indices { $0.lanes[i].steps = $0.lanes[i].steps.map { _ in 0 } } } } } }
                     }
                     Hosted { StepView($0) }
-                case .audio(let a): AudioClipPanel(clip: c, audio: a)
+                case .audio(let a): AudioClipPanel(clip: c, audio: a).id(c.id)
                 }
             }.controlSize(.small).font(Theme.body)
         } else {
@@ -229,22 +229,49 @@ struct Labelled: View {
     init(_ n: String, _ v: Binding<Double>) { name = n; _value = v }
     var body: some View { HStack(spacing: 5) { Text(name).foregroundStyle(Theme.secondary.ui).fixedSize(); Slider(value: $value, in: 0...1).frame(width: 80).accessibilityLabel(name); Text("\(Int(value * 100))%").font(Theme.value).frame(width: 32, alignment: .trailing) } }
 }
+func pitchText(_ a: AudioContent) -> String { a.cents == 0 ? String(format: "%+d st", a.transpose) : String(format: "%+.2f st", Double(a.transpose) + Double(a.cents) / 100) }
+func stretchText(_ a: AudioContent) -> String { String(format: abs(a.stretch * 100 - (a.stretch * 100).rounded()) < 0.05 ? "%.0f%%" : "%.1f%%", a.stretch * 100) }
+
 struct AudioClipPanel: View {
     @EnvironmentObject var studio: Studio
     let clip: Clip, audio: AudioContent
+    @State private var tempo = ""
+    @FocusState private var editing: Bool
     private func set(_ name: String, _ f: @escaping (inout AudioContent) -> Void) { studio.edit(name, key: "audio" + name) { $0.withClip(clip.id) { c in if case .audio(var a) = c.content { f(&a); c.content = .audio(a) } } } }
+    /// The tempo the recording was played at, if it now fits the project.
+    private var clipTempo: Double { audio.stretch * studio.project.tempo }
+    private func show() { tempo = String(format: "%.2f", clipTempo).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression) }
+    private func commit() { if let v = Double(tempo.replacingOccurrences(of: ",", with: ".")), v > 0, abs(v - clipTempo) > 0.005 { studio.stretch(clip.id, to: v / studio.project.tempo); studio.endEdit() }; show(); editing = false }
+    private func reset() {
+        studio.edit("Reset Pitch and Time") { p in p.stretchClip(clip.id, to: 1); p.withClip(clip.id) { c in if case .audio(var a) = c.content { a.transpose = 0; a.cents = 0; a.followsTempo = false; c.content = .audio(a) } } }
+    }
     var body: some View {
         let seconds = Double(clip.length) * studio.project.samplesPerTick / sampleRate, half = max(seconds / 2, 0.01)
-        PanelHeader(title: clip.name) { Spacer(); Text(String(format: "%.2f s", seconds)).font(Theme.value).foregroundStyle(Theme.secondary.ui); Button("Make Instrument") { studio.makeSampler(from: clip) } }
+        PanelHeader(title: clip.name) {
+            if studio.engine.isPreparing(audio) { ProgressView().controlSize(.mini); Text("Processing…").font(Theme.caption).foregroundStyle(Theme.secondary.ui) }
+            Spacer()
+            HStack(spacing: 5) {
+                Text("Clip tempo").foregroundStyle(Theme.secondary.ui).fixedSize()
+                TextField("Clip tempo", text: $tempo).textFieldStyle(.roundedBorder).labelsHidden().frame(width: 58).focused($editing).onSubmit(commit).onChange(of: editing) { if !$0 { commit() } }.onAppear(perform: show).onChange(of: clipTempo) { _ in show() }
+            }.help("Type the tempo this was recorded at, and the clip stretches to fit the project")
+            Toggle("Follow tempo", isOn: Binding(get: { audio.followsTempo }, set: { v in set("Follow Tempo") { $0.followsTempo = v }; studio.endEdit() })).fixedSize().help("Stretch this clip when the project’s tempo changes, so it stays on the beat")
+            Button("Reset") { reset() }.disabled(!audio.isProcessed && !audio.followsTempo).help("Back to the original pitch and length")
+            Text(String(format: "%.2f s", seconds)).font(Theme.value).foregroundStyle(Theme.secondary.ui).fixedSize(); Button("Make Instrument") { studio.makeSampler(from: clip) }
+        }
         HStack(spacing: Theme.pad) {
-            Knob(label: "Gain", value: (audio.gain + 24) / 48, text: String(format: "%+.1f dB", audio.gain), initial: 0.5, bipolar: true) { v in set("Gain") { $0.gain = v * 48 - 24 } }
-            Knob(label: "Fade in", value: min(audio.fadeIn / half, 1), text: String(format: "%.2f s", audio.fadeIn), initial: 0) { v in set("Fade In") { $0.fadeIn = v * v < 0.0001 ? 0 : v * half } }
-            Knob(label: "Fade out", value: min(audio.fadeOut / half, 1), text: String(format: "%.2f s", audio.fadeOut), initial: 0) { v in set("Fade Out") { $0.fadeOut = v * v < 0.0001 ? 0 : v * half } }
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(66), spacing: Theme.gap), count: 3), spacing: Theme.pad) {
+                Knob(label: "Transpose", value: Double(audio.transpose + 24) / 48, text: audio.transpose == 0 ? "0 st" : String(format: "%+d st", audio.transpose), initial: 0.5, bipolar: true) { v in set("Transpose") { $0.transpose = Int((v * 48).rounded()) - 24 } }
+                Knob(label: "Fine tune", value: Double(audio.cents + 50) / 100, text: audio.cents == 0 ? "0 ct" : String(format: "%+d ct", audio.cents), initial: 0.5, bipolar: true) { v in set("Fine Tune") { $0.cents = Int((v * 100).rounded()) - 50 } }
+                Knob(label: "Length", value: (log2(audio.stretch) + 2) / 4, text: stretchText(audio), initial: 0.5, bipolar: true) { v in studio.stretch(clip.id, to: (pow(2, v * 4 - 2) * 200).rounded() / 200) }
+                Knob(label: "Gain", value: (audio.gain + 24) / 48, text: String(format: "%+.1f dB", audio.gain), initial: 0.5, bipolar: true) { v in set("Gain") { $0.gain = v * 48 - 24 } }
+                Knob(label: "Fade in", value: min(audio.fadeIn / half, 1), text: String(format: "%.2f s", audio.fadeIn), initial: 0) { v in set("Fade In") { $0.fadeIn = v * v < 0.0001 ? 0 : v * half } }
+                Knob(label: "Fade out", value: min(audio.fadeOut / half, 1), text: String(format: "%.2f s", audio.fadeOut), initial: 0) { v in set("Fade Out") { $0.fadeOut = v * v < 0.0001 ? 0 : v * half } }
+            }.frame(width: 214)
             Canvas { g, s in
                 guard let w = studio.waveform(audio.file) else { return }
                 let whole = Double(clip.length) * studio.project.samplesPerTick, gain = pow(10, audio.gain / 20); var p = Path()
                 for x in stride(from: 0, to: s.width, by: 1) {
-                    let at = whole * x / s.width, i = Int((at + Double(audio.offset)) / 256), j = max(i + 1, Int((at + whole / s.width + Double(audio.offset)) / 256)); guard i < w.count else { break }
+                    let at = whole * x / s.width, i = Int((at / audio.stretch + Double(audio.offset)) / 256), j = max(i + 1, Int(((at + whole / s.width) / audio.stretch + Double(audio.offset)) / 256)); guard i < w.count else { break }
                     var v = Double(w[i..<min(j, w.count)].max() ?? 0) * gain
                     if audio.fadeIn > 0 { v *= min(at / (audio.fadeIn * sampleRate), 1) }; if audio.fadeOut > 0 { v *= min((whole - at) / (audio.fadeOut * sampleRate), 1) }
                     let h = max(min(v, 1) * s.height / 2, 0.5); p.move(to: CGPoint(x: x, y: s.height / 2 - h)); p.addLine(to: CGPoint(x: x, y: s.height / 2 + h))

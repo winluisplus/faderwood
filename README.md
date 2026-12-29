@@ -79,6 +79,11 @@ open build/Faderwood.app
 Plug it in and play. The keys play the selected track and the pads (channel 10) play the
 drum track. The first time it sees an MPK, Faderwood asks you to turn each knob once; after
 that they control volume, pan, reverb, delay and four controls of the current sound.
+
+To change track from the pads, press **PROG CHANGE** on the MPK so it lights up: pad 1 selects
+track 1, pad 2 track 2, and so on, with bank B for tracks 9 to 16. Press it again to play drums.
+(**PROG SELECT** is different: it changes the MPK's own presets.)
+
 It was made with an MPK mini 3. Other MIDI keyboards connect the same way.
 
 ## Shortcuts
@@ -97,11 +102,22 @@ Drag a clip's right edge to trim it, or the top of that edge to loop it. Hold Op
 dragging to copy, and Control to ignore the grid. Double-click empty space to make a clip
 or a note. Cmd-scroll or pinch to zoom.
 
+## Change pitch and time
+
+Double-click an audio clip to transpose it, fine-tune it or change its length. Pitch and length
+are independent, and the original recording is never changed.
+
+- **Fit a loop to your song:** type the tempo it was recorded at into **Clip tempo**.
+- **Keep it on the beat:** turn on **Follow tempo**, and the clip stretches whenever the project's
+  tempo changes.
+- **Stretch by hand:** hold Option and drag the clip's right edge.
+
 ## Not included
 
-Pitch and time correction, loop libraries, automatic drummers, notation, surround, video,
-take comping and opening Logic projects. Tempo and time signature are fixed for a whole
-project. Plug-ins that add delay are not compensated for.
+Note-by-note pitch correction (like Flex Pitch), stretching parts of a clip separately, loop
+libraries, automatic drummers, notation, surround, video, take comping and opening Logic
+projects. Tempo and time signature are fixed for a whole project. Plug-ins that add delay
+are not compensated for.
 
 ## Free sounds
 

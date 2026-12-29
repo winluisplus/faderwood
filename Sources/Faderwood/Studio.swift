@@ -90,10 +90,12 @@ struct Preferences: Codable {
     var recordStart = 0, recordClock: RecordClock?, takeTracks: [UUID] = []
     private var waveforms: [String: [Float]] = [:], drawing: Set<String> = []
     var onKnobHeard: ((ControlID) -> Void)?
+    let reveal = PassthroughSubject<UUID, Never>()     // a track chosen without the mouse, which may be out of sight
+    private var noTrack: Notice?
 
     init(root: URL = Studio.support, live start: Bool = true) {
         library = SoundLibrary(root: root.appendingPathComponent("Sounds"))
-        engine = AudioEngine(library: library); midi = MidiInput(engine: engine); input = AudioInput(engine: engine)
+        engine = AudioEngine(library: library, cache: root == Studio.support ? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Faderwood/Stretched") : nil); midi = MidiInput(engine: engine); input = AudioInput(engine: engine)
         file = ProjectFile(root.appendingPathComponent("Untitled/Untitled.faderwood"))
         self.root = root
         installed = library.installed()
@@ -106,6 +108,7 @@ struct Preferences: Codable {
         }
         midi.onNote = { [weak self] p, on in if on { self?.held.insert(p) } else { self?.held.remove(p) } }
         midi.onControl = { [weak self] c, v in self?.control(c, v) }
+        midi.onProgram = { [weak self] n in self?.selectTrack(at: n) }
         if start {
             engine.start(outputUID: preferences.outputUID); midi.start()
             if let e = engine.outputError { notice = Notice(text: e, isError: true) }
@@ -124,7 +127,22 @@ struct Preferences: Codable {
         guard p != before else { return }
         history.record(before, name: name, key: key); set(p)
     }
-    func endEdit() { history.endGroup() }
+    func endEdit() { history.endGroup(); stretchFrom = nil }
+    private var stretchFrom: Clip?                // as it was when the drag began, so rounding never adds up
+    /// How long an audio clip lasts, as a multiple of its recording.
+    func stretch(_ id: UUID, to s: Double) {
+        if stretchFrom?.id != id { stretchFrom = project.clip(id) }
+        guard let from = stretchFrom else { return }
+        edit("Stretch", key: "stretch\(id)") { p in p.withClip(id) { $0 = from }; p.stretchClip(id, to: s) }
+    }
+    /// Drags the end of a clip, stretching what is inside.
+    func stretch(_ id: UUID, endingAt tick: Int) {
+        if stretchFrom?.id != id { stretchFrom = project.clip(id) }
+        guard let from = stretchFrom, case .audio(let a) = from.content else { return }
+        stretch(id, to: a.stretch * Double(max(tick - from.start, 1)) / Double(from.length))
+        // Land on the grid line itself when the limits allow it.
+        edit("Stretch", key: "stretch\(id)") { $0.withClip(id) { if abs($0.end - tick) <= 2 { $0.length = tick - $0.start } } }
+    }
     private func set(_ p: Project) {
         project = p; isDirty = true; engineDirty = true
         let ids = Set(p.tracks.flatMap(\.clips).map(\.id))
@@ -188,6 +206,13 @@ struct Preferences: Codable {
     }
 
     // MARK: Controllers
+
+    /// Pads in program change mode, and the arrow keys. Notes already held still end on the track where they began.
+    func selectTrack(at index: Int) {
+        guard project.tracks.indices.contains(index) else { noTrack = Notice(text: "There’s no track \(index + 1) yet."); notice = noTrack; return }
+        if notice != nil, notice == noTrack { notice = nil }
+        selectedTrack = project.tracks[index].id; reveal.send(project.tracks[index].id)
+    }
 
     func control(_ id: ControlID, _ v: Int) {
         if let f = onKnobHeard { f(id); knobValues[id] = v; return }

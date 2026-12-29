@@ -17,9 +17,10 @@ public final class MidiInput: @unchecked Sendable {     // shared state is guard
     private let engine: AudioEngine, raw: OpaquePointer
     private var client = MIDIClientRef(), port = MIDIPortRef()
     private var connected: [MIDIEndpointRef: String] = [:]
-    /// Main thread: a controller moved, notes started, or the list of controllers changed.
+    /// Main thread: a controller moved, notes started, a program was chosen, or the list of controllers changed.
     public var onControl: ((ControlID, Int) -> Void)?
     public var onNote: ((Int, Bool) -> Void)?
+    public var onProgram: ((Int) -> Void)?
     public var onDevices: (([String]) -> Void)?
 
     var only: String?       // tests listen to their own virtual keyboard, not to whatever is plugged in
@@ -86,7 +87,7 @@ public final class MidiInput: @unchecked Sendable {     // shared state is guard
                 if n != 1 && n != 64 || s.mapped.contains(ControlID(channel: c, number: n)) { ui = { [weak self] in self?.onControl?(ControlID(channel: c, number: n), v) } }
                 else { slot = into(c); ui = { [weak self] in self?.onControl?(ControlID(channel: c, number: n), v) } }
             case .bend(let c, _, _), .pressure(let c, _): slot = into(c)
-            case .program: break
+            case .program(_, let n): ui = { [weak self] in self?.onProgram?(n) }      // chooses a track; sounds keep their own setting
             }
         }
         if let slot { let b = m.bytes; ov_midi(raw, Int32(slot), b.0, b.1, b.2) }

@@ -25,7 +25,7 @@ struct KnobSetup: View {
                 if found.count < 8 { Button("Skip") { close(false) }.keyboardShortcut(.cancelAction) }
                 Button("Done") { close(true) }.keyboardShortcut(.defaultAction).disabled(found.count < 8)
             }
-            Text("Keys and pads already work. You can change any control later by right-clicking it.").font(Theme.caption).foregroundStyle(Theme.faint.ui)
+            Text("Keys and pads already work. With PROG CHANGE lit, the pads select tracks. You can change any control later by right-clicking it.").font(Theme.caption).foregroundStyle(Theme.faint.ui)
         }.padding(20).frame(width: 520)
         .onAppear { studio.onKnobHeard = { c in if c.number != 1, c.number != 64, !found.contains(c), found.count < 8 { found.append(c) } } }
         .onDisappear { studio.onKnobHeard = nil }

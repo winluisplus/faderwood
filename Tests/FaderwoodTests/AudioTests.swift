@@ -64,13 +64,14 @@ import FaderwoodDSP
     func testControllerPlaysRecordsAndSurvivesUnplugging() async throws {
         let rig = Rig(); var p = Rig.dry()
         let keys = p.addTrack(.instrument, instrument: Instrument(.synth, name: "s", overrides: ["Sustain": 1, "Release": 0.01])), pads = p.addTrack(.drums, instrument: Instrument(.drums, name: "d"))
-        rig.engine.update(p); let midi = MidiInput(engine: rig.engine); let port = "Fake MPK \(UUID().uuidString)"; midi.only = port; var knobs: [Int] = []; midi.onControl = { _, v in knobs.append(v) }; midi.start()
+        rig.engine.update(p); let midi = MidiInput(engine: rig.engine); let port = "Fake MPK \(UUID().uuidString)"; midi.only = port; var knobs: [Int] = []; midi.onControl = { _, v in knobs.append(v) }; var programs: [Int] = []; midi.onProgram = { programs.append($0) }; midi.start()
         midi.route(melodic: rig.engine.slot(keys), drums: rig.engine.slot(pads), mapped: [ControlID(channel: 0, number: 70)])
         var client = MIDIClientRef(), source = MIDIEndpointRef(); MIDIClientCreateWithBlock("test" as CFString, &client, nil); MIDISourceCreate(client, port as CFString, &source)
         func send(_ b: [UInt8]) { var l = MIDIPacketList(); let k = MIDIPacketListInit(&l); _ = MIDIPacketListAdd(&l, 1024, k, mach_absolute_time(), b.count, b); MIDIReceived(source, &l) }
         try await Task.sleep(nanoseconds: 400_000_000)
         rig.engine.play(from: 0); _ = rig.render(512); midi.beginRecording(slots: [rig.engine.slot(keys), rig.engine.slot(pads)], latency: 0)
-        send([0x90, 60, 100]); send([0x99, 36, 110]); send([0xB0, 70, 64]); try await Task.sleep(nanoseconds: 150_000_000)
+        send([0x90, 60, 100]); send([0x99, 36, 110]); send([0xB0, 70, 64]); send([0xC9, 2]); try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(programs, [2])
         XCTAssertGreaterThan(rig.render(9_600).l.peak, 0.1); XCTAssertEqual(knobs, [64])
         XCTAssertGreaterThan(rig.engine.peak(pads).0, 0.1); XCTAssertGreaterThan(rig.engine.peak(keys).0, 0.02)
         MIDIEndpointDispose(source); try await Task.sleep(nanoseconds: 400_000_000)

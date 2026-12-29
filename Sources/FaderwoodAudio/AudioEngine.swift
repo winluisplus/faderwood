@@ -13,6 +13,9 @@ import FaderwoodDSP
     private var loadedSource: [UUID: SampleSource] = [:]
     private var sources: [String: AudioSource] = [:]
     public private(set) var missingFiles: Set<String> = []
+    private var stretched: [StretchKey: AudioSource] = [:], failedStretch: Set<StretchKey> = []
+    private var queue: [StretchKey] = [], working: [StretchKey: Task<Void, Error>] = [:], settle: Task<Void, Never>?
+    private let cache: URL
     /// Problems by instrument or effect id, for the UI to show in place.
     public private(set) var failures: [UUID: String] = [:]
     private var project = Project()
@@ -28,7 +31,11 @@ import FaderwoodDSP
     private var observer: NSObjectProtocol?
     private var exporting = false
 
-    public init(library: SoundLibrary) { self.library = library }
+    /// `cache` keeps processed versions of recordings; it can be emptied at any time.
+    public init(library: SoundLibrary, cache: URL? = nil) {
+        self.library = library; let c = cache ?? library.root.deletingLastPathComponent().appendingPathComponent("Stretched"); self.cache = c
+        Task.detached(priority: .background) { Stretcher.tidy(c) }
+    }
     deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
 
     // MARK: Output
@@ -107,15 +114,74 @@ import FaderwoodDSP
     // MARK: Project
 
     public func open(audioFolder: URL) {
-        if audioFolder != self.audioFolder { sources = [:]; missingFiles = [] }
+        if audioFolder != self.audioFolder { sources = [:]; missingFiles = []; stretched = [:]; failedStretch = []; queue = []; for t in working.values { t.cancel() } }
         self.audioFolder = audioFolder
     }
-    public func forget(file: String) { sources[file] = nil; missingFiles.remove(file) }
+    public func forget(file: String) {
+        sources[file] = nil; missingFiles.remove(file); stretched = stretched.filter { $0.key.file != file }; failedStretch = failedStretch.filter { $0.file != file }
+        for (k, t) in working where k.file == file { t.cancel() }
+    }
     public func source(_ file: String) -> AudioSource? {
         if let s = sources[file] { return s }
         guard !missingFiles.contains(file), let u = audioFolder?.appendingPathComponent(file) else { return nil }
         if let s = try? AudioSource(u) { sources[file] = s; return s }
         missingFiles.insert(file); return nil
+    }
+
+    // MARK: Pitch and time
+
+    /// What a clip plays from. While a new pitch is being prepared the last one with the same timing carries on.
+    private func heard(_ a: AudioContent) -> AudioSource? {
+        guard a.isProcessed else { return sources[a.file] }
+        let k = StretchKey(a)
+        return stretched[k] ?? stretched.first { $0.key.file == k.file && $0.key.stretch == k.stretch }?.value ?? (k.stretch == 10_000_000 ? sources[a.file] : nil)
+    }
+    public func isPreparing(_ a: AudioContent) -> Bool { a.isProcessed && !missingFiles.contains(a.file) && stretched[StretchKey(a)] == nil && !hasFailed(a) }
+    public func hasFailed(_ a: AudioContent) -> Bool { a.isProcessed && failedStretch.contains(StretchKey(a)) }
+
+    private func prepareAudio(_ p: Project) {
+        var wanted: Set<StretchKey> = []
+        for t in p.tracks { for case .audio(let a) in t.clips.map(\.content) where a.isProcessed { wanted.insert(StretchKey(a)) } }
+        for k in wanted where stretched[k] == nil && !failedStretch.contains(k) {
+            guard let o = source(k.file) else { continue }
+            let u = Stretcher.location(k, of: o.url, in: cache)
+            if let s = try? AudioSource(u) { stretched[k] = s; try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: u.path) }
+        }
+        // Versions no longer used stay until their replacement is ready.
+        let settled = wanted.allSatisfy { stretched[$0] != nil || failedStretch.contains($0) }
+        if settled { stretched = stretched.filter { wanted.contains($0.key) } }
+        for (k, t) in working where !wanted.contains(k) { t.cancel() }
+        let next = wanted.filter { stretched[$0] == nil && !failedStretch.contains($0) && working[$0] == nil && !missingFiles.contains($0.file) }
+        guard Set(queue) != next else { return }
+        queue = Array(next); settle?.cancel()
+        // Wait for a knob to come to rest before doing the work.
+        settle = Task { [weak self] in try? await Task.sleep(nanoseconds: 200_000_000); if !Task.isCancelled { self?.work() } }
+    }
+    private func work() {
+        while working.count < 2, let k = queue.popLast() {
+            guard let s = source(k.file) else { continue }
+            let folder = cache, to = Stretcher.location(k, of: s.url, in: folder), opened = audioFolder
+            let job = Task.detached(priority: .userInitiated) {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try Stretcher.render(s, ratio: k.ratio, cents: Double(k.cents), to: to)
+            }
+            working[k] = job
+            Task { [weak self] in
+                let result = await job.result
+                guard let self else { return }
+                self.working[k] = nil
+                if self.audioFolder == opened, self.sources[k.file] === s, !job.isCancelled {
+                    do { try result.get(); self.stretched[k] = try AudioSource(to) } catch { self.failedStretch.insert(k) }
+                }
+                self.update(self.project); self.onChange?(); self.work()
+            }
+        }
+    }
+    /// Waits until every clip in the project has its processed audio.
+    func finishPreparing(_ p: Project) async throws {
+        let all = p.tracks.flatMap(\.clips).compactMap { c -> AudioContent? in if case .audio(let a) = c.content { return a } else { return nil } }
+        while all.contains(where: isPreparing) { try await Task.sleep(nanoseconds: 30_000_000) }
+        if all.contains(where: hasFailed) { throw AudioError.export("The pitch or time of a clip couldn’t be changed. Check that the disk has free space.") }
     }
 
     public func update(_ p: Project) {
@@ -132,10 +198,11 @@ import FaderwoodDSP
             for e in t.effects { wanted.insert(e.id); prepare(e) }
             for case .audio(let a) in t.clips.map(\.content) { _ = source(a.file) }
         }
+        prepareAudio(p)
         for id in nodes.keys where !wanted.contains(id) { nodes[id] = nil; loadedSource[id] = nil }
         for id in failures.keys where !wanted.contains(id) { failures[id] = nil }
         guard !exporting else { return }
-        publish(SnapshotBox(p, slots: slots, nodes: nodes, sources: sources))
+        publish(SnapshotBox(p, slots: slots, nodes: nodes, audio: heard))
     }
     private func publish(_ box: SnapshotBox) {
         let owner = Unmanaged.passRetained(box).toOpaque()
@@ -151,11 +218,12 @@ import FaderwoodDSP
         var jobs: [(AudioSource, Int64, Int64)] = []
         func want(_ from: Int64, _ to: Int64) {
             for t in project.tracks { for c in t.clips {
-                guard case .audio(let a) = c.content, let s = sources[a.file] else { continue }
+                guard case .audio(let a) = c.content, let s = heard(a) else { continue }
                 let start = project.samples(c.start), end = project.samples(c.end)
                 guard start < to, end > from else { continue }
-                if c.loopLength != nil { jobs.append((s, Int64(a.offset), min(Int64(s.frames), project.samples(c.loopLength!)))) }
-                else { jobs.append((s, Int64(a.offset) + max(from - start, 0), min(to, end) - max(from, start))) }
+                let offset = Int64((Double(a.offset) * a.stretch).rounded())
+                if c.loopLength != nil { jobs.append((s, offset, min(Int64(s.frames), project.samples(c.loopLength!)))) }
+                else { jobs.append((s, offset + max(from - start, 0), min(to, end) - max(from, start))) }
             } }
         }
         want(now, now + ahead)
@@ -243,10 +311,11 @@ import FaderwoodDSP
     public func export(_ p: Project, from: Int, to: Int, format: ExportFormat, url: URL, only: UUID? = nil, progress: @escaping @Sendable (Double) -> Void) async throws {
         guard to > from else { throw AudioError.export("There’s nothing to export yet.") }
         guard loading.isEmpty else { throw AudioError.export("Sounds are still loading. Try again in a moment.") }
+        update(p); try await finishPreparing(p)
         ov_stop(raw); update(p); exporting = true
         output.stop()
         for n in nodes.values { n.unit?.isRenderingOffline = true }
-        publish(SnapshotBox(p, slots: slots, nodes: nodes, sources: sources, options: .init(metronome: false, monitoring: false, cycle: false, audibleOnly: only)))
+        publish(SnapshotBox(p, slots: slots, nodes: nodes, audio: heard, options: .init(metronome: false, monitoring: false, cycle: false, audibleOnly: only)))
         let start = p.samples(from), length = p.samples(to) - start
         let raw = UncheckedPointer(raw)
         let result = await Task.detached(priority: .userInitiated) { Result { try Self.render(raw.pointer, start: start, length: length, format: format, url: url, progress: progress) } }.value

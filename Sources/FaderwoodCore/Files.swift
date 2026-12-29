@@ -22,6 +22,7 @@ public struct ProjectFile: Equatable, Sendable {
     public func create() throws { try FileManager.default.createDirectory(at: audio, withIntermediateDirectories: true) }
     private func write(_ p: Project, _ to: URL) throws {
         let e = JSONEncoder(); e.outputFormatting = [.sortedKeys]; e.nonConformingFloatEncodingStrategy = .convertToString(positiveInfinity: "inf", negativeInfinity: "-inf", nan: "nan")
+        var p = p; p.formatVersion = p.neededFormat
         try e.encode(p).write(to: to, options: .atomic)
     }
     public func save(_ p: Project) throws { try create(); try write(p, main); try? FileManager.default.removeItem(at: autosave) }
@@ -32,8 +33,8 @@ public struct ProjectFile: Equatable, Sendable {
         struct Version: Decodable { var formatVersion: Int }
         let d: Data
         do { d = try Data(contentsOf: u) } catch { throw ProjectError.unreadable("Its project file is missing.") }
-        if let v = try? JSONDecoder().decode(Version.self, from: d), v.formatVersion > Project().formatVersion { throw ProjectError.newerVersion(v.formatVersion) }
-        do { return try JSONDecoder().decode(Project.self, from: d) } catch { throw ProjectError.unreadable("Its project file is damaged.") }
+        if let v = try? JSONDecoder().decode(Version.self, from: d), v.formatVersion > Project.newestFormat { throw ProjectError.newerVersion(v.formatVersion) }
+        do { var p = try JSONDecoder().decode(Project.self, from: d); p.formatVersion = 1; return p } catch { throw ProjectError.unreadable("Its project file is damaged.") }
     }
     /// `recovered` is true when unsaved work from an earlier session was found.
     public func load() throws -> (project: Project, recovered: Bool) {

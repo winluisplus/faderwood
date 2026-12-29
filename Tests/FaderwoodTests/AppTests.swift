@@ -193,6 +193,40 @@ import FaderwoodCore
             s.learning = .track(id, .pan); s.control(ControlID(channel: 0, number: 75), 5); XCTAssertNil(s.learning); XCTAssertEqual(s.preferences.controls[ControlID(channel: 0, number: 75)], .track(id, .pan))
         }
     }
+    func testClipsArePitchedAndStretched() throws {
+        desk { d, s in
+            let v = d.find(TracksView.self), t = s.timeline, bar = s.project.ticksPerBar
+            @MainActor func clip() -> Clip { s.project.tracks[2].clips[0] }
+            @MainActor func audio() -> AudioContent { if case .audio(let a) = clip().content { return a }; fatalError() }
+            let y = Theme.rowHeight * 2 + 45 + (s.automationShown.isEmpty ? 0 : Theme.laneHeight), first = clip(), before = s.project
+            s.selectedClips = [first.id]; s.snap = bar
+            d.drag(v, (t.x(first.end) - 2, y), (t.x(bar * 5), y), .option)
+            XCTAssertEqual(clip().start, bar); XCTAssertEqual(clip().end, bar * 5, "the end lands on the bar line"); XCTAssertEqual(audio().stretch, Double(bar * 4) / Double(first.length), accuracy: 1e-6)
+            s.undo(); XCTAssertEqual(s.project, before, "one drag, one undo")
+            // Turning the length knob there and back leaves nothing behind.
+            for k in [1.01, 1.137, 1.7, 0.6, 1.0] { s.stretch(first.id, to: k) }; s.endEdit(); XCTAssertEqual(clip().length, first.length)
+            s.stretch(first.id, to: 1.25); s.endEdit(); s.edit("Transpose") { $0.withClip(first.id) { var a = audio(); a.transpose = 5; a.followsTempo = true; $0.content = .audio(a) } }
+            s.open(first.id); d.shot("processing"); d.settle(1.5); XCTAssertFalse(s.engine.isPreparing(audio())); d.shot("pitch-and-time")
+            let length = clip().length; s.edit("Tempo") { $0.setTempo(100) }; XCTAssertEqual(clip().length, length); XCTAssertEqual(audio().stretch, 1.5, accuracy: 1e-9)
+        }
+        let small = Desk(size: NSSize(width: 1080, height: 640)); small.studio.open(small.studio.project.tracks[2].clips[0].id); small.shot("pitch-small"); small.close()
+    }
+    func testPadsSelectTracks() throws {
+        desk { d, s in
+            let ids = s.project.tracks.map(\.id), before = s.project
+            s.midi.receive(.program(channel: 0, number: 2)); d.settle(); XCTAssertEqual(s.selectedTrack, ids[2])
+            s.midi.receive(.program(channel: 9, number: 0)); d.settle(); XCTAssertEqual(s.selectedTrack, ids[0])
+            s.midi.receive(.program(channel: 0, number: 15)); d.settle(); XCTAssertEqual(s.selectedTrack, ids[0], "a pad without a track changes nothing")
+            XCTAssertNotNil(s.notice); XCTAssertEqual(s.project, before)
+            s.midi.receive(.program(channel: 0, number: 1)); d.settle(); XCTAssertEqual(s.selectedTrack, ids[1]); XCTAssertNil(s.notice)
+            d.shot("track-numbers")
+            for _ in 0..<13 { s.addTrack(.instrument) }; d.settle()
+            let scroll = d.find(TracksView.self).enclosingScrollView!
+            s.midi.receive(.program(channel: 0, number: 0)); d.settle(); let top = scroll.contentView.bounds.minY
+            s.midi.receive(.program(channel: 0, number: 15)); d.settle(); XCTAssertEqual(s.selectedTrack, s.project.tracks[15].id)
+            XCTAssertGreaterThan(abs(scroll.contentView.bounds.minY - top), 200, "the chosen track scrolls into view"); d.shot("track-16")
+        }
+    }
     func testSaveReopenAndCrashRecovery() throws {
         desk { d, s in
             let u = d.root.appendingPathComponent("Song.faderwood"), before = s.project
@@ -251,6 +285,7 @@ import FaderwoodCore
         // Headphones pulled out while playing: stop where we are, and say so.
         s.seek(1_920); s.play(); try await wait(0.3); NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: s.engine.output); try await wait(0.4)
         XCTAssertFalse(s.isPlaying); XCTAssertNotNil(s.notice); let here = s.live.tick; XCTAssertGreaterThan(here, 1_920); s.play(); try await wait(0.3); XCTAssertGreaterThan(s.live.tick, here, "plays on from the same place"); s.stop()
-        XCTAssertEqual(at, on, accuracy: 0.08); XCTAssertEqual(held, off - on, accuracy: 0.01); XCTAssertEqual(n.pitch, 64); XCTAssertEqual(n.velocity, 90)
+        // Players follow what they hear, so a take moves earlier by the output's delay (over 100 ms on Bluetooth speakers).
+        XCTAssertEqual(at, on - s.engine.listeningLatency, accuracy: 0.08); XCTAssertEqual(held, off - on, accuracy: 0.01); XCTAssertEqual(n.pitch, 64); XCTAssertEqual(n.velocity, 90)
     }
 }

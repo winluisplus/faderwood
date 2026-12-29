@@ -57,6 +57,32 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(Quantize.apply(250, grid: 240), 240); XCTAssertEqual(Quantize.apply(250, grid: 240, strength: 0.5), 245)
         XCTAssertEqual(Quantize.apply(300, grid: 240, swing: 1), 320); XCTAssertEqual(Quantize.apply(-10, grid: 240), 0)
     }
+    private func content(_ p: Project, _ i: Int = 0) -> AudioContent { if case .audio(let a) = p.tracks[0].clips[i].content { return a }; fatalError() }
+    func testStretchScalesTheClipAndKeepsItsPlaceInTheFile() {
+        let (p0, _, id) = project(Clip(name: "a", start: 960, length: 1920, content: .audio(AudioContent(file: "f", offset: 4_800))), .audio)
+        var p = p0; p.stretchClip(id, to: 2)
+        XCTAssertEqual(p.tracks[0].clips[0].length, 3840); XCTAssertEqual(p.tracks[0].clips[0].start, 960); XCTAssertEqual(content(p).offset, 4_800)
+        p.splitClips([id], at: 2880); XCTAssertEqual(content(p, 1).offset, 4_800 + 24_000, "two beats heard at double length are one beat of the recording")
+        var q = p0; q.stretchClip(id, to: 0.5); q.trimClip(id, start: 0); XCTAssertEqual(q.tracks[0].clips[0].start, 960 - 96, "only 0.05 s are hidden before the start"); XCTAssertEqual(content(q).offset, 0)
+        q.trimClip(id, end: 99_999, audioFrames: 96_000); XCTAssertEqual(q.tracks[0].clips[0].length, 1920, "two seconds of recording last one second")
+        q.stretchClip(id, to: 99); XCTAssertEqual(content(q).stretch, 4); q.stretchClip(id, to: .nan); XCTAssertEqual(content(q).stretch, 4)
+    }
+    func testClipsThatFollowTheTempoStayOnTheBeat() {
+        var c = AudioContent(file: "f"); c.followsTempo = true
+        let (p0, _, _) = project(Clip(name: "a", start: 960, length: 3840, content: .audio(c)), .audio); var p = p0
+        p.setTempo(150); XCTAssertEqual(p.tracks[0].clips[0].length, 3840); XCTAssertEqual(content(p).stretch, 0.8, accuracy: 1e-9)
+        p.setTempo(120); XCTAssertEqual(content(p).stretch, 1, accuracy: 1e-9); XCTAssertFalse(content(p).isProcessed)
+    }
+    func testPitchAndTimeAreSavedAndOlderProjectsOpen() throws {
+        let f = ProjectFile(FileManager.default.temporaryDirectory.appendingPathComponent("t-\(UUID()).faderwood")); defer { try? FileManager.default.removeItem(at: f.url) }
+        func text() throws -> String { try String(contentsOf: f.main) }
+        let (p0, _, id) = project(Clip(name: "a", start: 0, length: 960, content: .audio(AudioContent(file: "f"))), .audio); var p = p0
+        try f.save(p); XCTAssertTrue(try text().contains("\"formatVersion\":1"), "older versions can still open it")
+        var old = try text(); for k in ["\"cents\":0,", "\"followsTempo\":false,", ",\"stretch\":1,\"transpose\":0"] { XCTAssertTrue(old.contains(k), k); old = old.replacingOccurrences(of: k, with: "") }
+        try old.write(to: f.main, atomically: true, encoding: .utf8); XCTAssertEqual(try f.load().project, p)
+        p.withClip(id) { var a = AudioContent(file: "f"); a.transpose = -5; a.cents = 20; $0.content = .audio(a) }; p.stretchClip(id, to: 1.25)
+        try f.save(p); XCTAssertTrue(try text().contains("\"formatVersion\":2")); XCTAssertEqual(try f.load().project, p)
+    }
     func testUndoGroupsOneDrag() {
         var h = History(), p = Project()
         for v in [0.1, 0.2, 0.3] { h.record(p, name: "Volume", key: "v"); p.master.volume = v }

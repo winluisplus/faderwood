@@ -150,7 +150,7 @@ struct MenuCommands: SwiftUI.Commands {
                 let n = s.selectedNotes, g = max(s.grid, 10), leap = e.modifierFlags.contains(.shift) ? 12 : 1
                 s.edit("Move Notes") { $0.withClip(id) { $0.editNotes { a in for i in a.indices where n.contains(a[i].id) { a[i].start = max(0, a[i].start + side * g); a[i].pitch += up * leap } } } }
             } else if side != 0 { s.seek(s.live.tick + side * s.project.ticksPerBar) }
-            else if let i = s.selectedTrack.flatMap(s.project.trackIndex), s.project.tracks.indices.contains(i - up) { s.selectedTrack = s.project.tracks[i - up].id }
+            else if let i = s.selectedTrack.flatMap(s.project.trackIndex), s.project.tracks.indices.contains(i - up) { s.selectTrack(at: i - up) }
             return true
         default: break
         }

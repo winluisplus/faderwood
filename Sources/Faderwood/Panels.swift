@@ -81,6 +81,7 @@ struct TrackHeader: View {
                 Theme.track(track.color).ui.frame(width: 5)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
+                        Text("\((studio.project.trackIndex(id) ?? 0) + 1)").font(Theme.caption).monospacedDigit().foregroundStyle(Theme.secondary.ui).frame(minWidth: 13, alignment: .trailing).help("Track number. In program change mode, a controller’s pads select tracks by number.")
                         Image(systemName: track.kind == .audio ? "waveform" : track.kind == .drums ? "circle.grid.3x3.fill" : "pianokeys").font(.system(size: 11)).foregroundStyle(Theme.secondary.ui).frame(width: 16)
                         if name != nil {
                             TextField("Track name", text: Binding(get: { name ?? "" }, set: { name = $0 })).textFieldStyle(.roundedBorder).controlSize(.small).focused($naming).onSubmit(rename).onAppear { naming = true }.onChange(of: naming) { if !$0 { rename() } }
@@ -139,12 +140,12 @@ struct TrackArea: View {
                 Hosted { RulerView($0) }.frame(height: Theme.rulerHeight)
             }
             GeometryReader { geo in
-                ScrollView(.vertical) {
+                ScrollViewReader { scroller in ScrollView(.vertical) {
                     HStack(alignment: .top, spacing: 0) {
                         VStack(spacing: 0) { ForEach(studio.project.tracks) { TrackHeader(track: $0) } }.frame(width: Theme.headerWidth, alignment: .top)
                         Hosted { TracksView($0) }.frame(height: max(studio.project.tracks.reduce(0) { $0 + TracksView.height(studio, $1) }, geo.size.height))
                     }.frame(minHeight: geo.size.height, alignment: .top)
-                }.onAppear { studio.timeline.width = geo.size.width - Theme.headerWidth }.onChange(of: geo.size.width) { studio.timeline.width = $0 - Theme.headerWidth }
+                }.onReceive(studio.reveal) { scroller.scrollTo($0) } }.onAppear { studio.timeline.width = geo.size.width - Theme.headerWidth }.onChange(of: geo.size.width) { studio.timeline.width = $0 - Theme.headerWidth }
                 if studio.project.tracks.isEmpty { EmptyState(icon: "square.stack.3d.up", title: "No tracks yet", detail: "Add a drum, instrument or audio track to begin. You can also drop audio files here.", action: ("Add Instrument Track", { studio.addTrack(.instrument) })) }
             }.background(Theme.well.ui)
         }
