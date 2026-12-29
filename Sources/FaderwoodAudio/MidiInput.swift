@@ -7,9 +7,10 @@ import FaderwoodDSP
 /// Receives every connected MIDI controller and sends notes to the engine with no detour through the main thread.
 public final class MidiInput: @unchecked Sendable {     // shared state is guarded by `lock`
     private struct State {
-        var melodic = 1000, drums = 1000
+        var melodic = 1000, drums = 1000, kits: Set<Int> = []
+        var sampling: Int?, sampled: Set<Int> = []      // while a pad waits to be recorded, playing it doesn’t sound
         var mapped: Set<ControlID> = []
-        var routes: [Int: Int] = [:]                    // channel * 128 + pitch -> slot, so a note ends where it began
+        var routes: [Int: (slot: Int, pitch: Int)] = [:] // channel * 128 + pitch -> where it plays, so a note ends where it began
         var recording: Set<Int> = [], recorders: [Int: NoteRecorder] = [:], latency = 0.0
         var held: [MIDIEndpointRef: Set<Int>] = [:]
     }
@@ -21,6 +22,8 @@ public final class MidiInput: @unchecked Sendable {     // shared state is guard
     public var onControl: ((ControlID, Int) -> Void)?
     public var onNote: ((Int, Bool) -> Void)?
     public var onProgram: ((Int) -> Void)?
+    /// A pad was hit or let go while sampling, and when.
+    public var onSample: ((Int, Bool, UInt64) -> Void)?
     public var onDevices: (([String]) -> Void)?
 
     var only: String?       // tests listen to their own virtual keyboard, not to whatever is plugged in
@@ -62,7 +65,9 @@ public final class MidiInput: @unchecked Sendable {     // shared state is guard
         ov_midi(raw, -1, 0xB0, 64, 0)
     }
 
-    public func route(melodic: Int, drums: Int, mapped: Set<ControlID>) { lock.withLockUnchecked { $0.melodic = melodic; $0.drums = drums; $0.mapped = mapped } }
+    public func route(melodic: Int, drums: Int, kits: Set<Int> = [], mapped: Set<ControlID>) { lock.withLockUnchecked { $0.melodic = melodic; $0.drums = drums; $0.kits = kits; $0.mapped = mapped } }
+    /// Notes for this track choose a pad to record instead of playing it. Nil goes back to playing.
+    public func sample(_ slot: Int?) { lock.withLockUnchecked { $0.sampling = slot } }
     public func beginRecording(slots: Set<Int>, latency: Double) { lock.withLockUnchecked { $0.recording = slots; $0.recorders = [:]; $0.latency = latency } }
     public func recorded(_ slot: Int) -> NoteRecorder? { lock.withLockUnchecked { $0.recorders[slot] } }
     public func endRecording(at elapsed: Int64) -> [Int: NoteRecorder] {
@@ -71,16 +76,21 @@ public final class MidiInput: @unchecked Sendable {     // shared state is guard
 
     /// Also used by the on-screen keyboard and the computer keyboard.
     public func receive(_ m: MidiMessage, at host: UInt64 = mach_absolute_time(), from source: MIDIEndpointRef = 0) {
-        var slot: Int? = nil, ui: (() -> Void)?
+        var slot: Int? = nil, ui: (() -> Void)?, m = m
         lock.withLockUnchecked { s in
+            func place(_ c: Int, _ p: Int) -> (slot: Int, pitch: Int) { let k = into(c); return (k, s.kits.contains(k) ? Pad.firstPitch + Pad.index(pitch: p, fromKeys: c != 9) : p) }
             func into(_ channel: Int) -> Int { channel == 9 && s.drums < 1000 ? s.drums : s.melodic }
             switch m {
-            case .noteOn(let c, let p, let v):
-                slot = into(c); s.routes[c * 128 + p] = slot; s.held[source, default: []].insert(c * 128 + p)
+            case .noteOn(let c, let key, let v):
+                let to = place(c, key), p = to.pitch; s.held[source, default: []].insert(c * 128 + key)
+                if to.slot == s.sampling { s.sampled.insert(c * 128 + key); ui = { [weak self] in self?.onNote?(p, true); self?.onSample?(p - Pad.firstPitch, true, host) }; break }
+                slot = to.slot; s.routes[c * 128 + key] = to; m = .noteOn(channel: c, pitch: p, velocity: v)
                 if s.recording.contains(slot!) { let t = engine.elapsed(at: host, latency: s.latency); s.recorders[slot!, default: NoteRecorder()].on(p, v, at: t) }
                 ui = { [weak self] in self?.onNote?(p, true) }
-            case .noteOff(let c, let p):
-                slot = s.routes.removeValue(forKey: c * 128 + p) ?? into(c); s.held[source]?.remove(c * 128 + p)
+            case .noteOff(let c, let key):
+                let to = s.routes.removeValue(forKey: c * 128 + key) ?? place(c, key), p = to.pitch; s.held[source]?.remove(c * 128 + key)
+                if s.sampled.remove(c * 128 + key) != nil { ui = { [weak self] in self?.onNote?(p, false); self?.onSample?(p - Pad.firstPitch, false, host) }; break }
+                slot = to.slot; m = .noteOff(channel: c, pitch: p)
                 if s.recording.contains(slot!) { let t = engine.elapsed(at: host, latency: s.latency); s.recorders[slot!]?.off(p, at: t) }
                 ui = { [weak self] in self?.onNote?(p, false) }
             case .control(let c, let n, let v):

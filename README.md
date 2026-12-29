@@ -15,6 +15,13 @@ in, 16 or 32 steps to fill, and swing when it needs to loosen up.
 
 ![The drum sequencer with a kick, snare and hi-hat pattern](docs/beats.png)
 
+## Sample anything
+
+Record your voice straight into one of 16 pads, chop it up and play it from your controller.
+[See how](#sample-with-pads-or-keys).
+
+![Sixteen pads with a chopped recording, its waveform and its controls](docs/pads.png)
+
 ## Shape the sound
 
 Every synth control is on one screen, and any knob can follow a knob on your controller:
@@ -42,7 +49,9 @@ bass, so you can see how a whole song is put together. [More about it](Examples/
 - Piano roll with quantize strength and swing
 - Note-by-note tuning for recorded voices, with vibrato control
 - Tempo and time signature changes anywhere in a song
+- A 16-pad sampler that records from your microphone, chops, reverses, loops and tunes
 - EQ, compressor, drive, chorus, delay, reverb and limiter
+- Mastering with a multiband compressor, stereo width, a maximizer and loudness meters
 - A synth, four drum kits and the Mac's built-in instruments, with more as free downloads
 - Audio Unit instruments and effects that follow the song's tempo, SFZ instruments and SoundFonts
 - Plug-in delay compensation that keeps tracks in time without holding back what you play live
@@ -98,12 +107,43 @@ It was made with an MPK mini 3. Other MIDI keyboards connect the same way.
 | K | Metronome | M / S | Mute / solo |
 | X | Mixer | P | Editor |
 | B | Sound | Y | Library |
+| G | Pads | L | Master |
 | Q | Quantize | Cmd-T | Split at playhead |
 | Cmd-D | Duplicate clips | Cmd-K | Play notes from the computer keyboard |
 
 Drag a clip's right edge to trim it, or the top of that edge to loop it. Hold Option while
 dragging to copy, and Control to ignore the grid. Double-click empty space to make a clip
 or a note. Cmd-scroll or pinch to zoom.
+
+## Sample with pads or keys
+
+Press **G** and add a pad track. Pads 1 to 8 are bank A on an MPK mini, and 9 to 16 are bank B.
+Keys work too: every sixteen keys from C2 play pads 1 to 16.
+
+1. Click **Record Sample**.
+2. Hold a pad while you sing or make a sound, and let go to stop. Or tap it to start and tap
+   again to stop, which leaves both hands free.
+3. Play it. Silence before and after the sound is trimmed for you, and you can drag either end
+   of the waveform to change that.
+
+- **Chop** spreads one recording over the pads, at each hit or in equal parts. Right-click an
+  audio clip in the song to chop that instead.
+- **Play on Keys** puts a sample on a new track, where every key plays it at its own pitch.
+- **Hold** stops when you let go, **Loop** repeats until you do, and pads in the same **Choke**
+  group cut each other off.
+- **New Pattern** makes a step grid with a row for each pad.
+
+You can also drop audio files on the pads.
+
+## Master your song
+
+Press **L** for the master. Pick a **Chain** as a starting point, choose how loud the song should
+be, and click **Match Loudness**. Faderwood measures the whole song and sets the Maximizer to reach
+that level, without going over its ceiling. Exporting tells you how loud the file came out.
+
+Loudness is measured in LUFS, the unit streaming services use. Around -14 suits most of them.
+
+Projects with pads or the new mastering effects need version 0.5.0 or later.
 
 ## Change pitch and time
 
@@ -146,7 +186,7 @@ Projects with changes need this version or later.
 
 Tuning notes inside chords, stretching parts of a clip separately, loop
 libraries, automatic drummers, notation, surround, video, take comping and opening Logic
-projects. Tempo changes happen at once; gradual speeding up or slowing down needs several small
+projects. Pads have no note repeat yet. Tempo changes happen at once; gradual speeding up or slowing down needs several small
 changes.
 
 ## Free sounds

@@ -77,10 +77,12 @@ public struct WavInfo {
 }
 
 public enum AudioFiles {
-    /// Decodes anything macOS can read into a 48 kHz mono or stereo WAV. `sourceRate` overrides the file's own rate.
+    /// Decodes anything macOS can read into a 48 kHz mono or stereo WAV. `sourceRate` overrides the file's own rate; `part` takes only those frames of it.
     @discardableResult
-    public static func convert(_ from: URL, to: URL, format: WavWriter.Format = .float32, sourceRate: Double? = nil) throws -> Int {
+    public static func convert(_ from: URL, to: URL, format: WavWriter.Format = .float32, sourceRate: Double? = nil, part: Range<Int>? = nil) throws -> Int {
         guard let file = try? AVAudioFile(forReading: from), file.length > 0 else { throw AudioError.unreadable(from.lastPathComponent) }
+        let part = (part ?? 0..<Int(file.length)).clamped(to: 0..<Int(file.length)); guard !part.isEmpty else { throw AudioError.unreadable(from.lastPathComponent) }
+        file.framePosition = AVAudioFramePosition(part.lowerBound)
         let ch = min(file.processingFormat.channelCount, 2)
         guard let inFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sourceRate ?? file.processingFormat.sampleRate, channels: ch, interleaved: false),
               let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: ch, interleaved: true),
@@ -90,16 +92,16 @@ public enum AudioFiles {
               let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: 16384) else { throw AudioError.unreadable(from.lastPathComponent) }
         converter.sampleRateConverterQuality = AVAudioQuality.max.rawValue
         converter.primeMethod = .normal      // no delay: takes must not shift in time
-        let expected = Int((Double(file.length) * sampleRate / inFormat.sampleRate).rounded())
+        let expected = Int((Double(part.count) * sampleRate / inFormat.sampleRate).rounded())
         let writer = try WavWriter(to, rate: sampleRate, channels: Int(ch), format: format)
         var failure: Error?
         while true {
             var error: NSError?
             let status = converter.convert(to: out, error: &error) { _, state in
                 do {
-                    if file.framePosition >= file.length { state.pointee = .endOfStream; return nil }
+                    let left = part.upperBound - Int(file.framePosition); if left <= 0 { state.pointee = .endOfStream; return nil }
                     read.frameLength = 0
-                    try file.read(into: read)
+                    try file.read(into: read, frameCount: min(AVAudioFrameCount(left), read.frameCapacity))
                     if read.frameLength == 0 { state.pointee = .endOfStream; return nil }
                     for c in 0..<Int(ch) { memcpy(feed.floatChannelData![c], read.floatChannelData![c], Int(read.frameLength) * 4) }
                     feed.frameLength = read.frameLength

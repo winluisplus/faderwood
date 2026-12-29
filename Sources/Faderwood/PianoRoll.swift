@@ -176,9 +176,11 @@ final class StepView: StudioView {
         let color = Theme.track(studio.project.track(ofClip: c.id)?.color ?? 0), s = cell
         Theme.well.setFill(); bounds.fill()
         for k in 0..<p.stepCount where k % 4 == 0 { label("\(k / 4 + 1)", NSRect(x: names + CGFloat(k) * s.width + 3, y: 1, width: 30, height: 14), Theme.secondary, Theme.nsValue) }
+        let kit = studio.project.track(ofClip: c.id)?.instrument.flatMap { $0.isKit ? $0.pads : nil }
         for (i, l) in p.lanes.enumerated() {
+            let n = l.pitch - Pad.firstPitch, name = kit.map { $0.indices.contains(n) ? "\(n + 1)  \($0[n].name)" : l.name } ?? l.name
             let y = top + CGFloat(i) * s.height
-            Theme.panel.setFill(); NSRect(x: 0, y: y, width: names - 2, height: s.height - 1).fill(); label(l.name, NSRect(x: 10, y: y + (s.height - 15) / 2, width: names - 16, height: 15), studio.held.contains(l.pitch) ? color : Theme.text)
+            Theme.panel.setFill(); NSRect(x: 0, y: y, width: names - 2, height: s.height - 1).fill(); label(name, NSRect(x: 10, y: y + (s.height - 15) / 2, width: names - 16, height: 15), studio.held.contains(l.pitch) ? color : Theme.text)
             for (k, v) in l.steps.enumerated() {
                 let r = NSRect(x: names + CGFloat(k) * s.width + 1, y: y, width: s.width - 2, height: s.height - 2), shape = NSBezierPath(roundedRect: r, xRadius: 3, yRadius: 3)
                 (k / 4 % 2 == 0 ? Theme.raised : Theme.panel).setFill(); shape.fill()

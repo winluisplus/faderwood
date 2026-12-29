@@ -210,7 +210,7 @@ public final class ZoneSet: @unchecked Sendable {   // immutable after init
     let zones: UnsafeMutableBufferPointer<OvZone>
     let sources: [AudioSource]
     public var count: Int { zones.count }
-    public init(_ list: [(SFZRegion, AudioSource)]) {
+    public init(_ list: [(SFZRegion, AudioSource)], fetch: Bool = true) {
         sources = list.map(\.1)
         zones = .allocate(capacity: list.count)
         func u8(_ v: Int) -> UInt8 { UInt8(min(max(v, 0), 127)) }
@@ -223,8 +223,8 @@ public final class ZoneSet: @unchecked Sendable {   // immutable after init
                 offset: Int64(r.offset), end: Int64(r.end.map { $0 + 1 } ?? 0), loopStart: Int64(r.loopStart ?? 0), loopEnd: Int64(r.loopEnd ?? 0),
                 oneShot: r.loopMode == "one_shot" ? 1 : 0, group: Int32(truncatingIfNeeded: r.group), offBy: Int32(truncatingIfNeeded: r.offBy),
                 sequencePosition: Int32(r.seqPosition), sequenceLength: Int32(r.seqLength),
-                randomLow: Float(r.lorand), randomHigh: r.hirand >= 1 ? 2 : Float(r.hirand), onRelease: r.trigger.hasPrefix("release") ? 1 : 0))
-            var raw = s.raw; ov_prefetch(&raw, Int64(r.offset), 24_000)   // the first half second is always in memory
+                randomLow: Float(r.lorand), randomHigh: r.hirand >= 1 ? 2 : Float(r.hirand), onRelease: r.trigger.hasPrefix("release") ? 1 : 0, reverse: r.reversed ? 1 : 0))
+            if fetch { var raw = s.raw; ov_prefetch(&raw, Int64(r.offset), 24_000) }   // the first half second is always in memory
         }
     }
     deinit { zones.deallocate() }

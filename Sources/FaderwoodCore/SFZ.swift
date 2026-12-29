@@ -9,6 +9,7 @@ public struct SFZRegion: Codable, Equatable, Sendable {
     public var offset = 0, end: Int?, loopStart: Int?, loopEnd: Int?, loopMode: String?
     public var group = 0, offBy = 0, seqPosition = 1, seqLength = 1
     public var lorand = 0.0, hirand = 1.0, trigger = "attack"
+    public var reversed = false
     public init() {}
 }
 

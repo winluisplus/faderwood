@@ -11,7 +11,7 @@ struct ControlBar: View {
         HStack(spacing: Theme.gap) {
             IconButton(icon: "books.vertical", help: "Library (Y)", on: studio.showLibrary) { studio.showLibrary.toggle() }
             ForEach(BottomPanel.allCases, id: \.self) { p in
-                IconButton(icon: p == .editor ? "pianokeys" : p == .sound ? "dial.medium" : "slider.vertical.3", help: p == .editor ? "Editor (P)" : p == .sound ? "Sound (B)" : "Mixer (X)", on: studio.panel == p) { studio.panel = studio.panel == p ? nil : p }
+                IconButton(icon: p.icon, help: "\(p.rawValue) (\(p.key))", on: studio.panel == p) { studio.panel = studio.panel == p ? nil : p }
             }
             Spacer(minLength: Theme.gap)
             IconButton(icon: "backward.end.fill", help: "Go to start (Return)", enabled: !studio.isRecording) { studio.seek(0) }
@@ -147,7 +147,7 @@ struct TrackHeader: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Text("\((studio.project.trackIndex(id) ?? 0) + 1)").font(Theme.caption).monospacedDigit().foregroundStyle(Theme.secondary.ui).frame(minWidth: 13, alignment: .trailing).help("Track number. In program change mode, a controller’s pads select tracks by number.")
-                        Image(systemName: track.kind == .audio ? "waveform" : track.kind == .drums ? "circle.grid.3x3.fill" : "pianokeys").font(.system(size: 11)).foregroundStyle(Theme.secondary.ui).frame(width: 16)
+                        Image(systemName: track.kind == .audio ? "waveform" : track.isKit ? "square.grid.2x2.fill" : track.kind == .drums ? "circle.grid.3x3.fill" : "pianokeys").font(.system(size: 11)).foregroundStyle(Theme.secondary.ui).frame(width: 16)
                         if name != nil {
                             TextField("Track name", text: Binding(get: { name ?? "" }, set: { name = $0 })).textFieldStyle(.roundedBorder).controlSize(.small).focused($naming).onSubmit(rename).onAppear { naming = true }.onChange(of: naming) { if !$0 { rename() } }
                         } else { Text(track.name).font(Theme.strong).foregroundStyle(Theme.text.ui).lineLimit(1).onTapGesture(count: 2) { name = track.name } }
@@ -199,7 +199,7 @@ struct TrackArea: View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 HStack(spacing: Theme.gap) {
-                    Menu { Button("Drums") { studio.addTrack(.drums) }; Button("Instrument") { studio.addTrack(.instrument) }; Button("Audio") { studio.addTrack(.audio) } } label: { Label("Add Track", systemImage: "plus") }.menuStyle(.borderlessButton).frame(width: 104)
+                    Menu { Button("Drums") { studio.addTrack(.drums) }; Button("Pads") { studio.panel = .pads; studio.addKit() }; Button("Instrument") { studio.addTrack(.instrument) }; Button("Audio") { studio.addTrack(.audio) } } label: { Label("Add Track", systemImage: "plus") }.menuStyle(.borderlessButton).frame(width: 104)
                     Spacer()
                     Picker("Snap", selection: $studio.snap) { ForEach(Self.snaps, id: \.1) { Text($0.0).tag($0.1) } }.controlSize(.small).frame(width: 110).help("Clips and the playhead move in these steps. Hold Control to move freely.")
                 }.font(Theme.body).padding(.horizontal, Theme.gap).frame(width: Theme.headerWidth, height: RulerView.height(studio.project)).background(Theme.panel.ui)
@@ -328,7 +328,7 @@ struct EffectEditor: View {
             if let f = studio.engine.failures[effect.id] { Text(f).font(Theme.body).foregroundStyle(Theme.warning.ui).frame(maxWidth: 260); Button("Try Again") { studio.engine.retry(effect.id) } }
             else if effect.kind == .audioUnit { Button("Open Plug-in Window") { PlugInWindows.show(studio, effect.id, effect.title) } }
             else {
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(82)), count: min(effect.values.count, 5)), spacing: Theme.gap) {
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(82)), count: effect.values.count > 10 ? 6 : min(effect.values.count, 5)), spacing: Theme.gap) {
                     ForEach(effect.kind.params.indices, id: \.self) { i in ParamKnob(param: effect.kind.params[i], value: effect.values[i], target: .effect(effect.id, i)) { studio.apply(.effect(effect.id, i), $0, key: "fx\(effect.id)\(i)") } }
                 }.fixedSize()
             }

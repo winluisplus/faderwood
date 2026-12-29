@@ -10,7 +10,7 @@ import FaderwoodDSP
     private var slots: [UUID: Int] = [:]
     private var nodes: [UUID: RuntimeNode] = [:]
     private var loading: Set<UUID> = []
-    private var loadedSource: [UUID: SampleSource] = [:]
+    private var loadedSource: [UUID: SampleSource] = [:], loadedPads: [UUID: [Pad]] = [:]
     private var sources: [String: AudioSource] = [:]
     public private(set) var missingFiles: Set<String> = []
     private var stretched: [StretchKey: AudioSource] = [:], failedStretch: Set<StretchKey> = []
@@ -120,11 +120,11 @@ import FaderwoodDSP
     // MARK: Project
 
     public func open(audioFolder: URL) {
-        if audioFolder != self.audioFolder { sources = [:]; missingFiles = []; voices = [:]; listening = []; stretched = [:]; failedStretch = []; queue = []; for t in working.values { t.cancel() } }
+        if audioFolder != self.audioFolder { loadedPads = [:]; sources = [:]; missingFiles = []; voices = [:]; listening = []; stretched = [:]; failedStretch = []; queue = []; for t in working.values { t.cancel() } }
         self.audioFolder = audioFolder
     }
     public func forget(file: String) {
-        sources[file] = nil; missingFiles.remove(file); voices[file] = nil; listening.remove(file); stretched = stretched.filter { $0.key.file != file }; failedStretch = failedStretch.filter { $0.file != file }
+        loadedPads = [:]; sources[file] = nil; missingFiles.remove(file); voices[file] = nil; listening.remove(file); stretched = stretched.filter { $0.key.file != file }; failedStretch = failedStretch.filter { $0.file != file }
         for (k, t) in working where k.file == file { t.cancel() }
     }
     public func source(_ file: String) -> AudioSource? {
@@ -220,7 +220,7 @@ import FaderwoodDSP
             for case .audio(let a) in t.clips.map(\.content) { _ = source(a.file) }
         }
         prepareAudio(p)
-        for id in nodes.keys where !wanted.contains(id) { nodes[id] = nil; loadedSource[id] = nil }
+        for id in nodes.keys where !wanted.contains(id) { nodes[id] = nil; loadedSource[id] = nil; loadedPads[id] = nil }
         for id in failures.keys where !wanted.contains(id) { failures[id] = nil }
         guard !exporting else { return }
         publish(snapshot(p))
@@ -273,6 +273,13 @@ import FaderwoodDSP
     // MARK: Instruments and effects
 
     private func prepare(_ i: Instrument) {
+        if i.kind == .pads {
+            let n = nodes[i.id] ?? RuntimeNode(ov_node_create(OV_NODE_SAMPLER)); nodes[i.id] = n
+            // Names don't change the sound.
+            let p = (i.pads ?? []).map { var q = $0; q.name = ""; return q }
+            if loadedPads[i.id] != p { loadedPads[i.id] = p; n.zones = ZoneSet(pads: p, source: source) }
+            return
+        }
         if i.kind == .sampler, loadedSource[i.id] != i.source { nodes[i.id] = i.source.map { if case .soundBank = $0 { return nil } else { return nodes[i.id] } } ?? nil; failures[i.id] = nil }
         guard nodes[i.id] == nil || (i.kind == .sampler && loadedSource[i.id] != i.source), !loading.contains(i.id), failures[i.id] == nil else { return }
         switch i.kind {
@@ -280,12 +287,13 @@ import FaderwoodDSP
         case .drums: nodes[i.id] = RuntimeNode(ov_node_create(OV_NODE_DRUMS))
         case .audioUnit: if let r = i.audioUnit { load(i.id, r, i.state) }
         case .sampler: loadSampler(i)
+        case .pads: break
         }
     }
     private func prepare(_ e: Effect) {
         guard nodes[e.id] == nil, !loading.contains(e.id), failures[e.id] == nil else { return }
-        let types: [EffectKind: OvNodeType] = [.eq: OV_NODE_EQ, .compressor: OV_NODE_COMPRESSOR, .drive: OV_NODE_DRIVE, .chorus: OV_NODE_CHORUS, .delay: OV_NODE_DELAY, .reverb: OV_NODE_REVERB, .limiter: OV_NODE_LIMITER]
-        if let t = types[e.kind] { nodes[e.id] = RuntimeNode(ov_node_create(t), delay: e.kind == .limiter ? Int(OV_LIMITER_DELAY) : 0) } else if let r = e.audioUnit { load(e.id, r, e.state) }
+        let types: [EffectKind: OvNodeType] = [.eq: OV_NODE_EQ, .compressor: OV_NODE_COMPRESSOR, .drive: OV_NODE_DRIVE, .chorus: OV_NODE_CHORUS, .delay: OV_NODE_DELAY, .reverb: OV_NODE_REVERB, .limiter: OV_NODE_LIMITER, .multiband: OV_NODE_MULTIBAND, .width: OV_NODE_WIDTH, .maximizer: OV_NODE_MAXIMIZER]
+        if let t = types[e.kind] { nodes[e.id] = RuntimeNode(ov_node_create(t), delay: e.kind == .limiter ? Int(OV_LIMITER_DELAY) : e.kind == .maximizer ? Int(OV_MAXIMIZER_DELAY) : 0) } else if let r = e.audioUnit { load(e.id, r, e.state) }
     }
     private func load(_ id: UUID, _ ref: AudioUnitRef, _ state: Data?) {
         loading.insert(id)
@@ -345,8 +353,11 @@ import FaderwoodDSP
     public enum ExportFormat: String, CaseIterable, Sendable { case wav24 = "WAV, 24-bit", wav16 = "WAV, 16-bit", m4a = "M4A (AAC, 256 kbps)"
         public var fileExtension: String { self == .m4a ? "m4a" : "wav" } }
 
-    /// Renders through the same engine that plays live, as fast as the Mac allows.
-    public func export(_ p: Project, from: Int, to: Int, format: ExportFormat, url: URL, only: UUID? = nil, progress: @escaping @Sendable (Double) -> Void) async throws {
+    /// Renders through the same engine that plays live, as fast as the Mac allows. Tells how loud it came out.
+    @discardableResult public func export(_ p: Project, from: Int, to: Int, format: ExportFormat, url: URL, only: UUID? = nil, progress: @escaping @Sendable (Double) -> Void) async throws -> LoudnessMeter {
+        try await offline(p, from: from, to: to, only: only) { raw, start, length, late in try Self.render(raw, start: start, length: length, late: late, format: format, url: url, progress: progress) }
+    }
+    private func offline<T: Sendable>(_ p: Project, from: Int, to: Int, only: UUID? = nil, _ work: @escaping @Sendable (OpaquePointer, Int64, Int64, Int) throws -> T) async throws -> T {
         guard to > from else { throw AudioError.export("There’s nothing to export yet.") }
         guard loading.isEmpty else { throw AudioError.export("Sounds are still loading. Try again in a moment.") }
         update(p); try await finishPreparing(p)
@@ -357,36 +368,21 @@ import FaderwoodDSP
         publish(snapshot(p, .init(metronome: false, monitoring: false, cycle: false, audibleOnly: only)))
         let start = p.samples(from), length = p.samples(to) - start, late = delays.total
         let raw = UncheckedPointer(raw)
-        let result = await Task.detached(priority: .userInitiated) { Result { try Self.render(raw.pointer, start: start, length: length, late: late, format: format, url: url, progress: progress) } }.value
+        let job = Task.detached(priority: .userInitiated) { try work(raw.pointer, start, length, late) }
+        let result = await withTaskCancellationHandler { await job.result } onCancel: { job.cancel() }
         ov_reset(self.raw)
         for n in nodes.values { n.unit?.isRenderingOffline = false; _ = n.refreshDelay() }
         exporting = false; start_(); update(project)
-        try result.get()
+        return try result.get()
     }
     private func start_() { start(outputUID: chosenOutput) }
     private struct UncheckedPointer: @unchecked Sendable { let pointer: OpaquePointer; init(_ p: OpaquePointer) { pointer = p } }
 
-    nonisolated static func render(_ raw: OpaquePointer, start: Int64, length: Int64, late: Int = 0, format: ExportFormat, url: URL, progress: @Sendable (Double) -> Void) throws {
-        ov_reset(raw)
-        ov_play(raw, start, 0)
+    nonisolated static func render(_ raw: OpaquePointer, start: Int64, length: Int64, late: Int = 0, format: ExportFormat, url: URL, progress: @Sendable (Double) -> Void) throws -> LoudnessMeter {
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
         defer { try? FileManager.default.removeItem(at: temp) }
         let writer = try WavWriter(temp, rate: sampleRate, channels: 2, format: format == .wav16 ? .int16 : format == .wav24 ? .int24 : .float32)
-        let n = 512
-        var l = [Float](repeating: 0, count: n), r = l, both = [Float](repeating: 0, count: n * 2)
-        var at: Int64 = 0, quiet = 0, blocks = 0, skip = late      // the first samples are only plug-ins filling up
-        // After the end, keep going until the reverb has died away (at most fifteen seconds).
-        while at < length || (quiet < 48_000 / 4 && at < length + 48_000 * 15) {
-            try Task.checkCancellation()
-            ov_render(raw, &l, &r, Int32(n), 0)
-            var top: Float = 0
-            let from = min(skip, n); skip -= from; guard from < n else { continue }
-            for i in from..<n { both[i * 2] = l[i]; both[i * 2 + 1] = r[i]; top = max(top, abs(l[i]), abs(r[i])) }
-            quiet = top < 0.0001 ? quiet + n - from : 0
-            try both.withUnsafeBufferPointer { try writer.write(UnsafeBufferPointer(rebasing: $0[(from * 2)...])) }
-            at += Int64(n - from); blocks += 1
-            if blocks % 64 == 0 { progress(min(Double(at) / Double(length), 1)) }
-        }
+        let meter = try play(raw, start: start, length: length, late: late, progress: progress) { try writer.write($0) }
         try writer.close()
         if format == .m4a {
             let input = try AVAudioFile(forReading: temp)
@@ -399,8 +395,80 @@ import FaderwoodDSP
             }
             try replace(url, with: encoded)
         } else { try replace(url, with: temp) }
-        progress(1)
+        progress(1); return meter
     }
+    /// Plays a stretch of the song into `each`, interleaved, 512 frames at a time.
+    private nonisolated static func play(_ raw: OpaquePointer, start: Int64, length: Int64, late: Int, progress: @Sendable (Double) -> Void, each: (UnsafeBufferPointer<Float>) throws -> Void) throws -> LoudnessMeter {
+        ov_reset(raw)
+        var meter = LoudnessMeter(); let level = ov_engine_loudness(raw)!; drain(level)
+        ov_play(raw, start, 0)
+        let n = 512
+        var l = [Float](repeating: 0, count: n), r = l, both = [Float](repeating: 0, count: n * 2)
+        var at: Int64 = 0, quiet = 0, blocks = 0, skip = late      // the first samples are only plug-ins filling up
+        // After the end, keep going until the reverb has died away (at most fifteen seconds).
+        while at < length || (quiet < 48_000 / 4 && at < length + 48_000 * 15) {
+            try Task.checkCancellation()
+            ov_render(raw, &l, &r, Int32(n), 0); read(level, into: &meter)
+            var top: Float = 0
+            let from = min(skip, n); skip -= from; guard from < n else { continue }
+            for i in from..<n { both[i * 2] = l[i]; both[i * 2 + 1] = r[i]; top = max(top, abs(l[i]), abs(r[i])) }
+            quiet = top < 0.0001 ? quiet + n - from : 0
+            try both.withUnsafeBufferPointer { try each(UnsafeBufferPointer(rebasing: $0[(from * 2)...])) }
+            at += Int64(n - from); blocks += 1
+            if blocks % 64 == 0 { progress(min(Double(at) / Double(length), 1)) }
+        }
+        return meter
+    }
+    private nonisolated static func read(_ m: OpaquePointer, into meter: inout LoudnessMeter) {
+        var b = [OvLoudnessBlock](repeating: OvLoudnessBlock(), count: 64), k = 64
+        while k == 64 { k = Int(ov_loudness_take(m, &b, 64)); for x in b[0..<k] { meter.add(energy: x.energy, peak: x.peak) } }
+    }
+    private nonisolated static func drain(_ m: OpaquePointer) { var unused = LoudnessMeter(); read(m, into: &unused) }
+
+    // MARK: Mastering
+
+    /// Adds what has been played since the last call.
+    public func readLoudness(into meter: inout LoudnessMeter) { if !exporting { Self.read(ov_engine_loudness(raw)!, into: &meter) } }
+
+    /// The maximizer gain that brings the song to `target` LUFS, and how it then measures. `p` must end its master with a maximizer.
+    /// The song is rendered once up to there; the maximizer alone is then tried at several settings.
+    public func matchLoudness(_ p: Project, to target: Double, from: Int, to end: Int, progress: @escaping @Sendable (Double) -> Void) async throws -> (gain: Double, result: LoudnessMeter) {
+        var before = p; guard let m = before.master.effects.lastIndex(where: { !$0.bypassed && $0.kind == .maximizer }) else { throw AudioError.export("Add a Maximizer to the master first.") }
+        let range = EffectKind.maximizer.params[0].range, values = before.master.effects[m].values, fader = ov_fader_gain(Float(p.master.volume))
+        before.master.effects[m].bypassed = true; before.master.volume = Track.unity
+        let found: Matched = try await offline(before, from: from, to: end) { (raw, start, length, late) throws -> Matched in
+            var mix: [Float] = []; mix.reserveCapacity(Int(length + 48_000) * 2)
+            _ = try Self.play(raw, start: start, length: length, late: late, progress: { progress($0 * 0.8) }) { mix.append(contentsOf: $0) }
+            func measure(_ gain: Double) throws -> LoudnessMeter {
+                let node = ov_node_create(OV_NODE_MAXIMIZER)!, level = ov_loudness_create()!; defer { ov_node_destroy(node); ov_loudness_destroy(level) }
+                var params = [Float](repeating: 0, count: Int(OV_PARAMS)); for (i, v) in values.enumerated() { params[i] = Float(i == 0 ? gain : v) }
+                var meter = LoudnessMeter(), l = [Float](repeating: 0, count: 4096), r = l, at = 0
+                while at < mix.count / 2 {
+                    try Task.checkCancellation()
+                    let n = min(4096, mix.count / 2 - at); for i in 0..<n { l[i] = mix[(at + i) * 2]; r[i] = mix[(at + i) * 2 + 1] }
+                    ov_node_run(node, params, &l, &r, Int32(n)); for i in 0..<n { l[i] *= fader; r[i] *= fader }
+                    ov_loudness_process(level, l, r, Int32(n)); Self.read(level, into: &meter); at += n
+                }
+                return meter
+            }
+            var gain = min(max(values[0], range.lowerBound), range.upperBound), result = try measure(gain), low = range.lowerBound, high = range.upperBound
+            guard result.integrated != nil else { throw AudioError.export("There’s no sound to measure yet.") }
+            var before: (gain: Double, loud: Double)?
+            for k in 0..<9 {
+                progress(0.8 + Double(k) * 0.02)
+                guard let now = result.integrated, abs(now - target) > 0.05 else { break }
+                if now < target { low = max(low, gain) } else { high = min(high, gain) }
+                // Limiting eats part of every step: the last two tries tell how much.
+                let slope = before.map { abs(gain - $0.gain) > 0.001 ? min(max((now - $0.loud) / (gain - $0.gain), 0.1), 1) : 1 } ?? 1; before = (gain, now)
+                var next = gain + (target - now) / slope; if next <= low || next >= high { next = now < target && high == range.upperBound || now > target && low == range.lowerBound ? min(max(next, low), high) : (low + high) / 2 }
+                guard abs(next - gain) > 0.005 else { break }
+                gain = next; result = try measure(gain)
+            }
+            progress(1); return Matched(gain: (gain * 100).rounded() / 100, result: result)
+        }
+        return (found.gain, found.result)
+    }
+    private struct Matched: Sendable { let gain: Double, result: LoudnessMeter; var pair: (gain: Double, result: LoudnessMeter) { (gain, result) } }
     private nonisolated static func replace(_ url: URL, with new: URL) throws {
         if FileManager.default.fileExists(atPath: url.path) { _ = try FileManager.default.replaceItemAt(url, withItemAt: new) } else { try FileManager.default.moveItem(at: new, to: url) }
     }

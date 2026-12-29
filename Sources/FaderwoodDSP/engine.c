@@ -1,4 +1,4 @@
-#include "internal.h"
+#include "loudness.h"
 #include <stdatomic.h>
 #include <os/lock.h>
 #include <fenv.h>
@@ -56,6 +56,7 @@ struct OvEngine {
     float buses[2][2][OV_BLOCK], direct[2][OV_BLOCK], master[2][OV_BLOCK];
     Jump jumps[JUMPS]; uint32_t jumpCount;
     Command live[RING]; int liveCount;
+    OvLoudness loudness;
 };
 
 float ov_fader_gain(float p) { p = ov_clamp(p, 0, 1); return 2.0f * p * p * p; }
@@ -453,6 +454,7 @@ static void block(OvEngine *e, float *outL, float *outR, int n) {
         }
         raise_peak(&e->peaks[t->slot][0], peakL); raise_peak(&e->peaks[t->slot][1], peakR);
     }
+    if (e->playing) ov_loudness_process(&e->loudness, outL, outR, n); else if (e->loudness.n) ov_loudness_clear(&e->loudness);
     float clickL[OV_BLOCK] = { 0 }, clickR[OV_BLOCK] = { 0 };
     metronome(e, s, clickL, clickR, n); hold(s->clickLine, s->clickWait, clickL, clickR, n);
     for (int k = 0; k < n; k++) { outL[k] += clickL[k]; outR[k] += clickR[k]; }
@@ -506,7 +508,7 @@ void ov_render(OvEngine *e, float *left, float *right, int32_t frames, uint64_t 
 
 void ov_reset(OvEngine *e) {
     adopt(e); commands(e);
-    e->playing = e->stopping = e->liveCount = 0; e->clickLevel = 0;
+    e->playing = e->stopping = e->liveCount = 0; e->clickLevel = 0; ov_loudness_clear(&e->loudness);
     memset(e->slots, 0, sizeof e->slots); e->jumpCount = 0; jumped(e);
     if (e->current) { empty(e->current->directLine); empty(e->current->clickLine); }
     if (e->current) for (int i = 0; i < e->current->trackCount; i++) {
@@ -525,5 +527,10 @@ OvNode *ov_node_create(OvNodeType type) {
         case OV_NODE_AUDIO_UNIT: return NULL;
         default: return ov_effect_create(type);
     }
+}
+OvLoudness *ov_engine_loudness(OvEngine *e) { return &e->loudness; }
+void ov_node_run(OvNode *node, const float *params, float *L, float *R, int32_t n) {
+    OvSlot s = { .node = node }; memcpy(s.params, params, sizeof s.params); OvContext c = { .samplesPerQuarter = 24000 };
+    node->process(node, &s, &c, NULL, 0, L, R, n);
 }
 void ov_node_destroy(OvNode *n) { if (n) n->destroy(n); }

@@ -55,8 +55,8 @@ struct MainView: View {
                             Theme.line.ui.frame(height: 5).overlay(Theme.control.ui.frame(width: 36, height: 2)).contentShape(Rectangle())
                                 .onHover { if $0 { NSCursor.resizeUpDown.set() } else { NSCursor.arrow.set() } }
                                 .gesture(DragGesture(coordinateSpace: .global).onChanged { d in if from == nil { from = height }; height = from! - d.translation.height }.onEnded { _ in from = nil })
-                            Group { switch p { case .editor: EditorPanel(); case .sound: SoundPanel(); case .mixer: MixerPanel() } }
-                                .frame(height: min(max(height, p == .mixer ? 350 : 230), max(g.size.height - 180, 230))).background(Theme.window.ui)
+                            Group { switch p { case .editor: EditorPanel(); case .sound: SoundPanel(); case .pads: PadsPanel(); case .mixer: MixerPanel(); case .master: MasterPanel() } }
+                                .frame(height: min(max(height, p == .mixer ? 350 : p == .pads ? 280 : p == .master ? 290 : 230), max(g.size.height - 180, 230))).background(Theme.window.ui)
                         }
                     }
                 }
@@ -86,7 +86,7 @@ struct MenuCommands: SwiftUI.Commands {
             Button("Redo \(studio.history.redoName ?? "")") { studio.redo() }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(studio.history.redoName == nil || studio.isRecording)
         }
         CommandMenu("Track") {
-            Button("New Drum Track") { studio.addTrack(.drums) }; Button("New Instrument Track") { studio.addTrack(.instrument) }.keyboardShortcut("t", modifiers: [.command, .option]); Button("New Audio Track") { studio.addTrack(.audio) }.keyboardShortcut("a", modifiers: [.command, .option])
+            Button("New Drum Track") { studio.addTrack(.drums) }; Button("New Pad Track") { studio.panel = .pads; studio.addKit() }; Button("New Instrument Track") { studio.addTrack(.instrument) }.keyboardShortcut("t", modifiers: [.command, .option]); Button("New Audio Track") { studio.addTrack(.audio) }.keyboardShortcut("a", modifiers: [.command, .option])
             Divider(); Button("Add Tempo or Signature Change…") { studio.addingChange = true }.disabled(studio.isRecording)
             Divider(); Button("Delete Track") { if let t = studio.selectedTrack { studio.deleteTrack(t) } }.keyboardShortcut(.delete, modifiers: .command).disabled(studio.track == nil)
         }
@@ -138,7 +138,8 @@ struct MenuCommands: SwiftUI.Commands {
         guard flags.isEmpty else { return false }
         if s.typing, let ch {
             if ch == "z" || ch == "x" { s.typingOctave = min(max(s.typingOctave + (ch == "z" ? -1 : 1), 0), 8); return true }
-            if let k = piano[ch] { if !e.isARepeat { let p = min(s.typingOctave * 12 + 12 + k, 127); down[e.keyCode] = p; s.midi.receive(.noteOn(channel: 0, pitch: p, velocity: e.modifierFlags.contains(.shift) ? 120 : 92)) }; return true }
+            if let k = piano[ch] { if !e.isARepeat { let p = s.playedTrack?.isKit == true ? 48 + k : min(s.typingOctave * 12 + 12 + k, 127);     // on pads, A is always pad 1
+                down[e.keyCode] = p; s.midi.receive(.noteOn(channel: 0, pitch: p, velocity: e.modifierFlags.contains(.shift) ? 120 : 92)) }; return true }
         }
         switch e.keyCode {
         case 49: if !e.isARepeat { s.togglePlay() }; return true
@@ -167,6 +168,8 @@ struct MenuCommands: SwiftUI.Commands {
         case "x": s.panel = s.panel == .mixer ? nil : .mixer
         case "p", "e": s.panel = s.panel == .editor ? nil : .editor
         case "b": s.panel = s.panel == .sound ? nil : .sound
+        case "g": s.panel = s.panel == .pads ? nil : .pads
+        case "l": s.panel = s.panel == .master ? nil : .master
         case "y": s.showLibrary.toggle()
         case "q": s.quantize()
         default: return false

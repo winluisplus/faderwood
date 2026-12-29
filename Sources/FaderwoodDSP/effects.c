@@ -1,4 +1,4 @@
-#include "internal.h"
+#include "loudness.h"
 #define SR ((float)OV_SAMPLE_RATE)
 
 typedef struct { float b0, b1, b2, a1, a2, z[2][2]; } Biquad;
@@ -6,13 +6,14 @@ static inline float bq(Biquad *f, int c, float x) {
     float y = f->b0 * x + f->z[c][0];
     f->z[c][0] = f->b1 * x - f->a1 * y + f->z[c][1]; f->z[c][1] = f->b2 * x - f->a2 * y; return y;
 }
-typedef enum { HP, LP, PEAK, LOW, HIGH } Shape;
+typedef enum { HP, LP, PEAK, LOW, HIGH, AP } Shape;
 static void design(Biquad *f, Shape s, float hz, float q, float db) {
     float w = 6.2831853f * ov_clamp(hz, 10, 21000) / SR, cs = cosf(w), al = sinf(w) / (2 * ov_clamp(q, 0.1f, 20));
     float A = powf(10, db / 40), sa = 2 * sqrtf(A) * al, b0 = 1, b1 = 0, b2 = 0, a0 = 1, a1 = 0, a2 = 0;
     switch (s) {
         case HP: b0 = b2 = (1 + cs) / 2; b1 = -(1 + cs); a0 = 1 + al; a1 = -2 * cs; a2 = 1 - al; break;
         case LP: b0 = b2 = (1 - cs) / 2; b1 = 1 - cs; a0 = 1 + al; a1 = -2 * cs; a2 = 1 - al; break;
+        case AP: b0 = 1 - al; b1 = -2 * cs; b2 = a0 = 1 + al; a1 = b1; a2 = 1 - al; break;
         case PEAK: b0 = 1 + al * A; b1 = -2 * cs; b2 = 1 - al * A; a0 = 1 + al / A; a1 = -2 * cs; a2 = 1 - al / A; break;
         case LOW: b0 = A * (A + 1 - (A - 1) * cs + sa); b1 = 2 * A * (A - 1 - (A + 1) * cs); b2 = A * (A + 1 - (A - 1) * cs - sa);
             a0 = A + 1 + (A - 1) * cs + sa; a1 = -2 * (A - 1 + (A + 1) * cs); a2 = A + 1 + (A - 1) * cs - sa; break;
@@ -169,11 +170,79 @@ static void Limiter_process(ARGS) {
     }
 }
 
+// Multiband compressor: low split Hz, high split Hz, threshold dB x3, ratio, attack ms, release ms, gain dB x3
+typedef struct { OvNode base; Biquad f[9]; float split[2], gr[3]; } Multi;
+RESET(Multi)
+static void Multi_process(ARGS) {
+    UNUSED; Multi *e = (Multi *)b; const float *p = slot->params;
+    if (memcmp(e->split, p, sizeof e->split)) {
+        memcpy(e->split, p, sizeof e->split);
+        for (int k = 0; k < 2; k++) { design(&e->f[k], LP, p[0], 0.70710678f, 0); design(&e->f[2 + k], HP, p[0], 0.70710678f, 0); design(&e->f[4 + k], LP, p[1], 0.70710678f, 0); design(&e->f[6 + k], HP, p[1], 0.70710678f, 0); }
+        design(&e->f[8], AP, p[1], 0.70710678f, 0);     // keeps the low band in step with the other two, so that together they are flat
+    }
+    float at = 1 - expf(-1 / (p[6] * 0.001f * SR)), re = 1 - expf(-1 / (p[7] * 0.001f * SR)), slope = 1 - 1 / fmaxf(p[5], 1), knee = 8;
+    for (int i = 0; i < n; i++) {
+        float x[2] = { L[i], R[i] }, y[3][2], out[2] = { 0, 0 };
+        for (int c = 0; c < 2; c++) {
+            float up = bq(&e->f[3], c, bq(&e->f[2], c, x[c]));
+            y[0][c] = bq(&e->f[8], c, bq(&e->f[1], c, bq(&e->f[0], c, x[c])));
+            y[1][c] = bq(&e->f[5], c, bq(&e->f[4], c, up)); y[2][c] = bq(&e->f[7], c, bq(&e->f[6], c, up));
+        }
+        for (int k = 0; k < 3; k++) {
+            float over = 20 * log10f(fmaxf(fabsf(y[k][0]), fabsf(y[k][1])) + 1e-7f) - p[2 + k], want;
+            if (over <= -knee / 2) want = 0; else if (over >= knee / 2) want = over * slope; else { float q = over + knee / 2; want = slope * q * q / (2 * knee); }
+            e->gr[k] += (want - e->gr[k]) * (want > e->gr[k] ? at : re);
+            float g = ov_db(p[8 + k] - e->gr[k]); out[0] += y[k][0] * g; out[1] += y[k][1] * g;
+        }
+        L[i] = out[0]; R[i] = out[1];
+    }
+}
+
+// Stereo width: width 0...2, everything below this many Hz in the middle
+typedef struct { OvNode base; Biquad hp; float last; } Width;
+RESET(Width)
+static void Width_process(ARGS) {
+    UNUSED; Width *e = (Width *)b; const float *p = slot->params;
+    if (e->last != p[1]) { e->last = p[1]; design(&e->hp, HP, p[1], 0.70710678f, 0); }
+    for (int i = 0; i < n; i++) {
+        float m = (L[i] + R[i]) * 0.5f, s = (L[i] - R[i]) * 0.5f, h = bq(&e->hp, 0, s);
+        s = (p[1] > 20.5f ? h : s) * p[0]; L[i] = m + s; R[i] = m - s;
+    }
+}
+
+// Maximizer: gain dB, ceiling dB, release ms. Looks 5 ms ahead and counts the peaks between samples.
+#define GLIDE 240
+#define HOLD (GLIDE + 2)
+#define MRING 256
+typedef struct { OvNode base; OvTruePeak peaks; float buf[2][MRING], low[MRING], smooth[GLIDE]; int64_t when[MRING], t; uint32_t head, tail; float gain; double sum; int s, on; } Max;
+RESET(Max)
+static void Max_process(ARGS) {
+    UNUSED; Max *e = (Max *)b; const float *p = slot->params;
+    float in = ov_db(p[0]), top = ov_db(p[1]), re = 1 - expf(-1 / (fmaxf(p[2], 1) * 0.001f * SR));
+    if (!e->on) { e->on = 1; e->gain = 1; e->sum = GLIDE; for (int k = 0; k < GLIDE; k++) e->smooth[k] = 1; }
+    for (int i = 0; i < n; i++) {
+        float l = L[i] * in, r = R[i] * in, pk = ov_true_peak(&e->peaks, l, r), need = pk > top ? top / pk : 1;
+        // The lowest gain needed within reach, kept as a queue that only rises.
+        while (e->tail != e->head && e->low[(e->head - 1) % MRING] >= need) e->head--;
+        e->low[e->head % MRING] = need; e->when[e->head % MRING] = e->t; e->head++;
+        while (e->when[e->tail % MRING] <= e->t - HOLD) e->tail++;
+        float low = e->low[e->tail % MRING];
+        e->gain = low < e->gain ? low : e->gain + (low - e->gain) * re;
+        // Averaging over the look-ahead turns every drop into a ramp that arrives just before the peak.
+        e->sum += e->gain - e->smooth[e->s]; e->smooth[e->s] = e->gain;
+        if (++e->s == GLIDE) { e->s = 0; e->sum = 0; for (int k = 0; k < GLIDE; k++) e->sum += e->smooth[k]; }
+        float g = (float)(e->sum / GLIDE); int w = (int)(e->t & (MRING - 1)), d = (int)((e->t - OV_MAXIMIZER_DELAY) & (MRING - 1));
+        e->buf[0][w] = l; e->buf[1][w] = r;
+        L[i] = ov_clamp(e->buf[0][d] * g, -top, top); R[i] = ov_clamp(e->buf[1][d] * g, -top, top); e->t++;
+    }
+}
+
 #define MAKE(T, TYPE) case TYPE: { T *x = calloc(1, sizeof(T)); x->base = (OvNode){ TYPE, T##_process, T##_reset, (void (*)(OvNode *))free }; return &x->base; }
 OvNode *ov_effect_create(OvNodeType type) {
     switch (type) {
         MAKE(EQ, OV_NODE_EQ) MAKE(Comp, OV_NODE_COMPRESSOR) MAKE(Drive, OV_NODE_DRIVE) MAKE(Chorus, OV_NODE_CHORUS)
         MAKE(Delay, OV_NODE_DELAY) MAKE(Reverb, OV_NODE_REVERB) MAKE(Limiter, OV_NODE_LIMITER)
+        MAKE(Multi, OV_NODE_MULTIBAND) MAKE(Width, OV_NODE_WIDTH) MAKE(Max, OV_NODE_MAXIMIZER)
         default: return NULL;
     }
 }

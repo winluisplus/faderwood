@@ -48,7 +48,7 @@ public enum SampleSource: Codable, Equatable, Hashable, Sendable {
     case file(String)                                                       // in the project's Audio folder
 }
 
-public enum InstrumentKind: String, Codable, Sendable { case synth, drums, sampler, audioUnit }
+public enum InstrumentKind: String, Codable, Sendable { case synth, drums, sampler, audioUnit, pads }
 
 public struct Instrument: Codable, Equatable, Sendable {
     public var id = UUID()
@@ -58,6 +58,7 @@ public struct Instrument: Codable, Equatable, Sendable {
     public var source: SampleSource?
     public var audioUnit: AudioUnitRef?
     public var state: Data?
+    public var pads: [Pad]?             // sixteen, or one that is spread over the keyboard
 
     public init(_ kind: InstrumentKind, name: String, overrides: [String: Double] = [:]) {
         self.kind = kind; self.name = name
@@ -71,7 +72,7 @@ public struct Instrument: Codable, Equatable, Sendable {
         switch kind {
         case .synth: return [7, 8, 10, 13]
         case .drums: return [1, 4, 5, 6]
-        case .sampler: return isSoundBank ? [] : [3, 1, 2, 0]
+        case .sampler, .pads: return isSoundBank ? [] : [3, 1, 2, 0]
         case .audioUnit: return []
         }
     }
@@ -92,7 +93,7 @@ public struct Instrument: Codable, Equatable, Sendable {
             Param("Tune", -12...12, 0, .semitones), Param("Kick decay", 0...1, 0.45, .percent), Param("Kick punch", 0...1, 0.5, .percent),
             Param("Snare tone", 0...1, 0.4, .percent), Param("Snare snap", 0...1, 0.5, .percent), Param("Hat decay", 0...1, 0.3, .percent),
             Param("Drive", 0...1, 0.1, .percent), Param("Level", 0...1.5, 1, .percent)]
-        case .sampler: return [
+        case .sampler, .pads: return [
             Param("Level", 0...1.5, 1, .percent), Param("Attack", 0...2, 0, .seconds), Param("Release", 0...4, 0, .seconds),
             Param("Cutoff", 80...20000, 20000, .hertz, log: true), Param("Tune", -12...12, 0, .semitones)]
         case .audioUnit: return []
@@ -101,11 +102,12 @@ public struct Instrument: Codable, Equatable, Sendable {
 }
 
 public enum EffectKind: String, Codable, CaseIterable, Sendable {
-    case eq, compressor, drive, chorus, delay, reverb, limiter, audioUnit
+    case eq, compressor, drive, chorus, delay, reverb, limiter, audioUnit, multiband, width, maximizer
     public var title: String {
         switch self {
         case .eq: "Channel EQ"; case .compressor: "Compressor"; case .drive: "Drive"; case .chorus: "Chorus"
         case .delay: "Delay"; case .reverb: "Reverb"; case .limiter: "Limiter"; case .audioUnit: "Audio Unit"
+        case .multiband: "Multiband"; case .width: "Stereo Width"; case .maximizer: "Maximizer"
         }
     }
     public var params: [Param] {
@@ -122,6 +124,12 @@ public enum EffectKind: String, Codable, CaseIterable, Sendable {
         case .reverb: [Param("Decay", 0.2...12, 1.8, .seconds, log: true), Param("Pre-delay", 0...150, 12, .milliseconds), Param("Damping", 800...18000, 6500, .hertz, log: true),
                        Param("Low cut", 20...600, 150, .hertz, log: true), Param("Mix", 0...1, 0.25, .percent)]
         case .limiter: [Param("Ceiling", -12...0, -0.3, .decibels), Param("Release", 10...1000, 120, .milliseconds, log: true), Param("Gain", 0...18, 0, .decibels)]
+        case .multiband: [Param("Low split", 40...500, 120, .hertz, log: true), Param("High split", 1000...12000, 4000, .hertz, log: true),
+                          Param("Low thresh.", -48...0, -20, .decibels), Param("Mid thresh.", -48...0, -22, .decibels), Param("High thresh.", -48...0, -26, .decibels),
+                          Param("Ratio", 1...10, 2, .ratio, log: true), Param("Attack", 0.5...100, 15, .milliseconds, log: true), Param("Release", 20...1000, 150, .milliseconds, log: true),
+                          Param("Low gain", -12...12, 0, .decibels), Param("Mid gain", -12...12, 0, .decibels), Param("High gain", -12...12, 0, .decibels)]
+        case .width: [Param("Width", 0...2, 1, .percent), Param("Bass to middle", 20...400, 20, .hertz, log: true)]
+        case .maximizer: [Param("Gain", -12...24, 0, .decibels), Param("Ceiling", -6...0, -1, .decibels), Param("Release", 10...1000, 150, .milliseconds, log: true)]
         case .audioUnit: []
         }
     }

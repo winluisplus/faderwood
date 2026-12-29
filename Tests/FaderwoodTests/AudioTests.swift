@@ -68,7 +68,8 @@ import FaderwoodDSP
         midi.route(melodic: rig.engine.slot(keys), drums: rig.engine.slot(pads), mapped: [ControlID(channel: 0, number: 70)])
         var client = MIDIClientRef(), source = MIDIEndpointRef(); MIDIClientCreateWithBlock("test" as CFString, &client, nil); MIDISourceCreate(client, port as CFString, &source)
         func send(_ b: [UInt8]) { var l = MIDIPacketList(); let k = MIDIPacketListInit(&l); _ = MIDIPacketListAdd(&l, 1024, k, mach_absolute_time(), b.count, b); MIDIReceived(source, &l) }
-        try await until("the controller") { found == [port] }
+        // macOS holds up the main thread while its audio service answers every test program at once.
+        try await until("the controller", within: 60) { found == [port] }
         rig.engine.play(from: 0); _ = rig.render(512); midi.beginRecording(slots: [rig.engine.slot(keys), rig.engine.slot(pads)], latency: 0)
         send([0x90, 60, 100]); send([0x99, 36, 110]); send([0xB0, 70, 64]); send([0xC9, 2]); try await until("its notes", within: 2) { !programs.isEmpty }
         XCTAssertEqual(programs, [2])

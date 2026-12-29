@@ -26,7 +26,10 @@ import SwiftUI
     }
 }
 
-enum BottomPanel: String, CaseIterable { case editor = "Editor", sound = "Sound", mixer = "Mixer" }
+enum BottomPanel: String, CaseIterable { case editor = "Editor", sound = "Sound", pads = "Pads", mixer = "Mixer", master = "Master"
+    var icon: String { switch self { case .editor: "pianokeys"; case .sound: "dial.medium"; case .pads: "square.grid.2x2.fill"; case .mixer: "slider.vertical.3"; case .master: "gauge.medium" } }
+    var key: String { switch self { case .editor: "P"; case .sound: "B"; case .pads: "G"; case .mixer: "X"; case .master: "L" } }
+}
 
 struct Notice: Identifiable, Equatable { let id = UUID(); var text: String; var isError = false; var action: String?; var perform: (() -> Void)?
     static func == (a: Notice, b: Notice) -> Bool { a.id == b.id } }
@@ -51,7 +54,7 @@ struct Preferences: Codable {
     @Published var selectedClips: Set<UUID> = []
     @Published var openClip: UUID? { didSet { if openClip != oldValue { selectedSung = [] } } }
     @Published var automationShown: [UUID: AutomationTarget] = [:]
-    @Published var panel: BottomPanel? = .editor
+    @Published var panel: BottomPanel? = .editor { didSet { if panel != oldValue { if panel != .pads { cancelSampling() }; route() } } }
     @Published var showLibrary = true
     @Published var snap = 240                     // ticks; 0 = off, -1 = bars
     @Published var isPlaying = false
@@ -74,6 +77,15 @@ struct Preferences: Codable {
     @Published var downloads: [String: Double] = [:]
     @Published var installed: [InstalledInstrument] = []
     @Published var soundsRevision = 0             // bumped when something finishes loading
+
+    @Published var selectedPad = 0
+    @Published var sampling = Sampling.off
+    var sampledTrack: UUID?, closeInput = false, listeningSince = Date()
+    @Published var loudness = LoudnessMeter()           // of what has played since the start
+    @Published var loudnessTarget = -14.0
+    @Published var mastering: Task<Void, Never>?
+    @Published var masteringProgress = 0.0
+    private var heardLoudness = LoudnessMeter()
 
     @Published var selectedNotes: Set<UUID> = []
     @Published var tuning = false                      // an audio clip’s notes are shown instead of its sound
@@ -112,6 +124,7 @@ struct Preferences: Codable {
         }
         midi.onNote = { [weak self] p, on in if on { self?.held.insert(p) } else { self?.held.remove(p) } }
         midi.onControl = { [weak self] c, v in self?.control(c, v) }
+        midi.onSample = { [weak self] i, on, host in self?.sampled(pad: i, on, at: host) }
         midi.onProgram = { [weak self] n in self?.selectTrack(at: n) }
         if start {
             engine.start(outputUID: preferences.outputUID); midi.start()
@@ -169,9 +182,10 @@ struct Preferences: Codable {
         if let t = track, t.playsNotes { return t }
         return project.tracks.first { $0.kind == .instrument } ?? project.tracks.first { $0.kind == .drums }
     }
-    var padTrack: Track? { if let t = track, t.kind == .drums { return t }; return project.tracks.first { $0.kind == .drums } }
+    var padTrack: Track? { if panel == .pads, let k = kitTrack { return k }; if let t = track, t.kind == .drums { return t }; return project.tracks.first { $0.kind == .drums } }
     private func route() {
-        midi.route(melodic: engine.slot(playedTrack?.id), drums: engine.slot(padTrack?.id), mapped: Set(preferences.controls.keys))
+        midi.route(melodic: engine.slot(playedTrack?.id), drums: engine.slot(padTrack?.id), kits: Set(project.tracks.filter(\.isKit).map { engine.slot($0.id) }), mapped: Set(preferences.controls.keys))
+        midi.sample(sampling == .off ? nil : engine.slot(sampledTrack))
     }
 
     // MARK: Transport
@@ -179,6 +193,7 @@ struct Preferences: Codable {
     func togglePlay() { if isRecording { stopRecording() } else if isPlaying { stop() } else { play() } }
     func play(countIn: Int = 0) {
         if engineDirty { flush() }
+        engine.readLoudness(into: &heardLoudness); heardLoudness = LoudnessMeter(); loudness = heardLoudness
         engine.prefetch(); engine.play(from: live.tick, countInBars: countIn); isPlaying = true
     }
     func stop() {
@@ -202,6 +217,8 @@ struct Preferences: Codable {
             let (l, r) = engine.peak(t.id), old = live.peaks[t.id] ?? (0, 0)
             live.peaks[t.id] = (max(l, old.0 * 0.86), max(r, old.1 * 0.86))       // falls about 40 dB a second
         }
+        if isPlaying { engine.readLoudness(into: &heardLoudness); if panel == .master, frames % 5 == 0 { loudness = heardLoudness } }
+        if sampling != .off, frames % 30 == 0 { refreshSampling() }
         if input.isOpen { live.input = max(input.peak, live.input * 0.86) }
         if frames % 15 == 0 { live.load = engine.load; engine.checkDelays() }
         live.frame.send()
@@ -275,7 +292,7 @@ struct Preferences: Codable {
     func choose(_ preset: Instrument) {
         var i = preset; i.id = UUID()
         let drums = i.kind == .drums
-        if let t = track, t.playsNotes, (t.kind == .drums) == drums || i.kind == .sampler || i.kind == .audioUnit {
+        if let t = track, t.playsNotes, !t.isKit, (t.kind == .drums) == drums || i.kind == .sampler || i.kind == .audioUnit {
             edit("Change Sound") { $0.withChannel(t.id) { t in if t.name == t.instrument?.name { t.name = i.name }; t.instrument = i } }
         } else { edit("Add Track") { p in selectedTrack = p.addTrack(drums ? .drums : .instrument, instrument: i, after: selectedTrack) } }
         flush()
@@ -308,7 +325,7 @@ struct Preferences: Codable {
     func newClip(on id: UUID, at tick: Int) {
         guard let t = project.channel(id), t.playsNotes else { return }
         let first = project.bar(at: tick), start = first.start, bar = first.length
-        let c = t.kind == .drums ? Clip(name: "Pattern", start: start, length: bar, content: .pattern(DrumPattern(steps: 16))) : Clip(name: t.name, start: start, length: project.barStart(first.index + 4) - start, content: .midi([]))
+        let c = t.kind == .drums ? Clip(name: "Pattern", start: start, length: bar, content: .pattern(t.isKit ? DrumPattern(pads: t.instrument!.pads!) : DrumPattern(steps: 16))) : Clip(name: t.name, start: start, length: project.barStart(first.index + 4) - start, content: .midi([]))
         edit("New Clip") { $0.withChannel(id) { $0.clips.append(c) } }
         selectedTrack = id; selectedClips = [c.id]; open(c.id)
     }
@@ -387,7 +404,7 @@ struct Preferences: Codable {
         devices = AudioDevices.all()
         if input.isOpen, let d = input.device, !devices.contains(where: { $0.uid == d.uid }) {
             if isRecording { stopRecording(); notice = Notice(text: "“\(d.name)” was disconnected. Everything recorded up to then is kept.", isError: true) }
-            input.close()
+            cancelSampling(); input.close()
         }
     }
     func openInput() async -> Bool {
@@ -401,7 +418,7 @@ struct Preferences: Codable {
             try input.open(uid: preferences.inputUID, left: l, right: preferences.inputStereo ? l + 1 : nil); return true
         } catch { notice = Notice(text: error.localizedDescription, isError: true); return false }
     }
-    func reopenInput() { if input.isOpen { Task { _ = await openInput() } } }
+    func reopenInput() { cancelSampling(); if input.isOpen { Task { _ = await openInput() } } }
     func setMonitoring(_ id: UUID, _ on: Bool) {
         edit("Input Monitoring") { $0.withChannel(id) { $0.monitoring = on } }
         if on, !input.isOpen { Task { if !(await openInput()) { edit("Input Monitoring") { $0.withChannel(id) { $0.monitoring = false } } } } }
@@ -421,7 +438,7 @@ struct Preferences: Codable {
         return p
     }
     private func adopt(_ f: ProjectFile, _ p: Project, untitled: Bool, dirty: Bool) {
-        if isPlaying { stop() }
+        if isPlaying { stop() }; cancelSampling(); mastering?.cancel(); selectedPad = 0; heardLoudness = LoudnessMeter(); loudness = heardLoudness
         engine.open(audioFolder: f.audio); file = f; isUntitled = untitled; waveforms = [:]; drawing = []
         history = History(); project = p; isDirty = dirty; openClip = nil; selectedClips = []; automationShown = [:]
         selectedTrack = p.tracks.first { $0.kind == .instrument }?.id ?? p.tracks.first?.id
@@ -492,7 +509,7 @@ struct Preferences: Codable {
         } catch { notice = Notice(text: "The project couldn’t be saved. \(error.localizedDescription)", isError: true); return false }
     }
     func confirmLeaving() -> Bool {
-        if isRecording { stopRecording() }
+        if isRecording { stopRecording() }; cancelSampling()
         guard !isSaving else { notice = Notice(text: "Faderwood is still processing a recording. Try again in a moment."); return false }
         guard isDirty else { return true }
         let a = NSAlert(); a.messageText = "Save changes to “\(isUntitled ? "Untitled" : file.name)”?"; a.informativeText = "Unsaved changes will be lost."
@@ -510,15 +527,17 @@ struct Preferences: Codable {
         catch { notice = Notice(text: error.localizedDescription, isError: true) }
     }
     func export(_ format: AudioEngine.ExportFormat, cycleOnly: Bool, stems: Bool, to url: URL) {
-        stop(); if isPlaying { stop() }
+        guard mastering == nil else { notice = Notice(text: "Wait until the loudness has been measured, or cancel it first."); return }
+        stop(); if isPlaying { stop() }; cancelSampling()
         let from = cycleOnly ? project.cycle.start : 0, to = cycleOnly ? project.cycle.end : project.contentEnd, p = project
         exportProgress = 0
         Task {
             do {
                 let jobs: [(UUID?, URL)] = stems ? p.tracks.enumerated().map { ($1.id, url.appendingPathComponent(String(format: "%02d ", $0 + 1) + $1.name.replacingOccurrences(of: "/", with: "-") + "." + format.fileExtension)) } : [(nil, url)]
                 if stems { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
-                for (k, j) in jobs.enumerated() { try await engine.export(p, from: from, to: to, format: format, url: j.1, only: j.0) { f in Task { @MainActor in if self.exportProgress != nil { self.exportProgress = (Double(k) + f) / Double(jobs.count) } } } }
-                notice = Notice(text: "Exported “\(url.lastPathComponent)”.", action: "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                var loud = LoudnessMeter()
+                for (k, j) in jobs.enumerated() { loud = try await engine.export(p, from: from, to: to, format: format, url: j.1, only: j.0) { f in Task { @MainActor in if self.exportProgress != nil { self.exportProgress = (Double(k) + f) / Double(jobs.count) } } } }
+                notice = Notice(text: "Exported “\(url.lastPathComponent)”." + (stems || loud.integrated == nil ? "" : " It measures \(lufsText(loud.integrated)) LUFS, with peaks at \(String(format: "%.1f", loud.truePeak ?? 0)) dB."), action: "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             } catch { notice = Notice(text: "Export failed. \(error.localizedDescription)", isError: true) }
             exportProgress = nil; showExport = false
         }

@@ -7,7 +7,8 @@ extension Studio {
 
     /// Records every armed track. With nothing armed, the selected track is used.
     func startRecording() async {
-        guard !isRecording else { return }
+        guard !isRecording, mastering == nil else { return }
+        cancelSampling()
         var tracks = project.tracks.filter(\.armed)
         if tracks.isEmpty, let t = track, t.kind == .audio || t.playsNotes { tracks = [t] }
         guard !tracks.isEmpty else { notice = Notice(text: "Add a track to record on first."); return }

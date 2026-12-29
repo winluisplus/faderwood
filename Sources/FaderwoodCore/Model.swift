@@ -190,10 +190,11 @@ public struct Cycle: Codable, Equatable, Sendable {
 }
 
 public struct Project: Codable, Equatable, Sendable {
-    /// 2 added pitch and time on audio clips, 3 tempo and time signature changes, 4 tuned notes. A project is saved with the lowest that fits, so older versions can open it.
-    public static let newestFormat = 4
+    /// 2 added pitch and time on audio clips, 3 tempo and time signature changes, 4 tuned notes, 5 pads and mastering effects. A project is saved with the lowest that fits, so older versions can open it.
+    public static let newestFormat = 5
     public var formatVersion = 1
     var neededFormat: Int {
+        if channels.contains(where: { $0.instrument?.kind == .pads || $0.effects.contains { [.multiband, .width, .maximizer].contains($0.kind) } }) { return 5 }
         if tracks.contains(where: { $0.clips.contains { if case .audio(let a) = $0.content { return !a.tuning.isEmpty } else { return false } } }) { return 4 }
         return !tempoChanges.isEmpty || !signatureChanges.isEmpty ? 3 : tracks.contains { $0.clips.contains { if case .audio(let a) = $0.content { return a.isProcessed || a.followsTempo } else { return false } } } ? 2 : 1
     }

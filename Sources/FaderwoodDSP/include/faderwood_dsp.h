@@ -13,6 +13,7 @@
 #define OV_MAX_FX 8
 #define OV_PARAMS 32
 #define OV_LIMITER_DELAY 64        // samples
+#define OV_MAXIMIZER_DELAY 248
 #define OV_MAX_DELAY 130000        // the most plug-in delay that can be made up for, about 2.7 seconds
 
 typedef struct OvEngine OvEngine;
@@ -23,7 +24,8 @@ typedef enum { OV_TRACK_INSTRUMENT = 0, OV_TRACK_AUDIO, OV_TRACK_BUS, OV_TRACK_M
 typedef enum {
     OV_NODE_SYNTH = 0, OV_NODE_DRUMS, OV_NODE_SAMPLER,
     OV_NODE_EQ, OV_NODE_COMPRESSOR, OV_NODE_DRIVE, OV_NODE_CHORUS,
-    OV_NODE_DELAY, OV_NODE_REVERB, OV_NODE_LIMITER, OV_NODE_AUDIO_UNIT
+    OV_NODE_DELAY, OV_NODE_REVERB, OV_NODE_LIMITER, OV_NODE_AUDIO_UNIT,
+    OV_NODE_MULTIBAND, OV_NODE_WIDTH, OV_NODE_MAXIMIZER
 } OvNodeType;
 
 /// Sample memory. Exactly one of f32 / i16 is set. Interleaved. 48 kHz.
@@ -47,7 +49,7 @@ typedef struct {
     int64_t offset, end, loopStart, loopEnd;  // loopEnd 0 = no loop
     int32_t oneShot, group, offBy, sequencePosition, sequenceLength;
     float randomLow, randomHigh;
-    int32_t onRelease;
+    int32_t onRelease, reverse;
 } OvZone;
 
 typedef struct {
@@ -115,6 +117,16 @@ void ov_monitor_write(OvEngine *e, const float *left, const float *right, int32_
 float ov_take_peak(OvEngine *e, int32_t slot, int32_t channel);
 float ov_take_load(OvEngine *e);
 
+/// Loudness of the finished mix, without the click, for every 100 ms that was played. `energy` is K-weighted; `peak` counts what lies between samples.
+typedef struct { float energy, peak; } OvLoudnessBlock;
+typedef struct OvLoudness OvLoudness;
+OvLoudness *ov_loudness_create(void);
+void ov_loudness_destroy(OvLoudness *m);
+void ov_loudness_process(OvLoudness *m, const float *left, const float *right, int32_t frames);
+/// One consumer thread. At most 25 seconds are kept.
+int32_t ov_loudness_take(OvLoudness *m, OvLoudnessBlock *out, int32_t most);
+OvLoudness *ov_engine_loudness(OvEngine *e);
+
 void ov_render(OvEngine *e, float *left, float *right, int32_t frames, uint64_t hostTime);
 /// Only while the engine is not being rendered elsewhere.
 void ov_reset(OvEngine *e);
@@ -124,6 +136,8 @@ void ov_delay_destroy(OvDelay *d);
 
 OvNode *ov_node_create(OvNodeType type);
 void ov_node_destroy(OvNode *n);
+/// Runs a built-in effect by itself, in place. Not while the engine is using it.
+void ov_node_run(OvNode *n, const float *params, float *left, float *right, int32_t frames);
 
 /// Records one input device. Frames are counted from ov_input_start.
 typedef struct OvInput OvInput;

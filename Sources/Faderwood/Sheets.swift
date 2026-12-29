@@ -100,7 +100,7 @@ private struct InputLevel: View {
     @ObservedObject var live: Live
     var body: some View { GeometryReader { g in ZStack(alignment: .leading) { Capsule().fill(Theme.well.ui); Capsule().fill((live.input > 0.98 ? Theme.record : Theme.play).ui).frame(width: g.size.width * MeterView.scale(live.input)) } }.frame(width: 160, height: 6).accessibilityLabel("Input level") }
 }
-extension Studio { func stopForDevices() { if isRecording { stopRecording() }; if isPlaying { stop() } } }
+extension Studio { func stopForDevices() { cancelSampling(); if isRecording { stopRecording() }; if isPlaying { stop() } } }
 
 struct NoticeBar: View {
     @EnvironmentObject var studio: Studio

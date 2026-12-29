@@ -23,6 +23,8 @@ import FaderwoodCore
         if demo { fill() }
         settle()
     }
+    /// Waits until the screen has caught up with the notes being held.
+    func settle(held: Set<Int>) { let end = Date().addingTimeInterval(8); repeat { settle(0.05) } while studio.held != held && Date() < end }
     func settle(_ t: Double = 0.25) { RunLoop.main.run(until: Date().addingTimeInterval(t)) }
     func close() { studio.engine.shutDown(); window.close(); try? FileManager.default.removeItem(at: root) }
     func shot(_ name: String) {
@@ -241,6 +243,69 @@ import FaderwoodCore
             d.drag(v, (xx, yy), (xx, yy - 13 * 3)); XCTAssertGreaterThan(notes()[3].shift, was + 1, "a repeat can be dragged too")
         }
         let small = Desk(size: NSSize(width: 1080, height: 640)); small.studio.tuning = true; small.studio.open(small.studio.project.tracks[2].clips[0].id); small.settle(1); small.shot("tune-small"); small.close()
+    }
+    /// Five short bursts in a two-second recording.
+    private func bursts(_ d: Desk, _ name: String) throws -> URL {
+        let u = d.root.appendingPathComponent(name), w = try WavWriter(u, rate: sampleRate, channels: 1)
+        try (0..<96_000).map { f -> Float in let k = f % 19_200; return k < 2_400 ? 0 : sinf(Float(f) * 0.06) * expf(-Float(k - 2_400) / 3_500) * 0.8 }.withUnsafeBufferPointer { try w.write($0) }; try w.close(); return u
+    }
+    func testSamplingWithPadsAndKeys() throws {
+        try desk { d, s in
+            d.key("g"); XCTAssertEqual(s.panel, .pads); d.shot("pads-none"); s.addKit(); d.settle(); d.shot("pads-empty")
+            let kit = s.selectedTrack!, v = d.find(PadGridView.self); @MainActor func here() -> [Pad] { s.project.channel(kit)!.instrument!.pads! }
+            s.load([try bursts(d, "Ooh ahh.wav")], pad: 0); d.settle(0.6); XCTAssertEqual(here()[0].name, "Ooh ahh"); XCTAssertEqual(here()[0].end, 96_000)
+            // Pads (channel 10) and keys reach the same pads; so does the screen.
+            @MainActor func centre(_ i: Int) -> (CGFloat, CGFloat) { let r = v.rect(i); return (r.midX, r.midY) }
+            s.midi.receive(.noteOn(channel: 9, pitch: 38, velocity: 100)); s.midi.receive(.noteOn(channel: 0, pitch: 53, velocity: 100)); d.settle(held: [38, 41]); XCTAssertEqual(s.held, [38, 41]); d.shot("pads-held")
+            s.midi.receive(.noteOff(channel: 9, pitch: 38)); s.midi.receive(.noteOff(channel: 0, pitch: 53)); d.settle(held: []); XCTAssertEqual(s.held, [])
+            d.mouse(v, .leftMouseDown, centre(0).0, centre(0).1); d.settle(held: [36]); XCTAssertEqual(s.held, [36]); d.mouse(v, .leftMouseUp, centre(0).0, centre(0).1); d.settle(held: []); XCTAssertEqual(s.held, []); XCTAssertGreaterThan(v.rect(0).minY, v.rect(15).minY, "pad 1 is at the bottom")
+            s.typing = true; d.key("s", code: 1); d.settle(held: [38]); XCTAssertEqual(s.held, [38], "S is pad 3")
+            _ = Keys.handle(s, NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: d.window.windowNumber, context: nil, characters: "s", charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1)!); s.typing = false; d.settle(held: []); XCTAssertEqual(s.held, [])
+            // Chop, trim one piece, undo.
+            s.selectedPad = 0; s.chop(here()[0], .hits); d.settle(0.6); XCTAssertEqual(here().filter { $0.file != nil }.count, 5); XCTAssertEqual(s.selectedTrack, kit)
+            for k in 1..<5 { XCTAssertEqual(Double(here()[k].start), Double(k * 19_200 + 2_400), accuracy: 200) }
+            s.selectedPad = 2; s.editPad("Choke") { $0.choke = 1 }; d.settle(); d.shot("pads-chopped")
+            let wave = d.find(PadWaveView.self), x = CGFloat(here()[2].start) / 96_000 * wave.bounds.width, was = here()[2]; d.drag(wave, (x, 30), (x + 20, 30))
+            XCTAssertEqual(Double(here()[2].start), Double(was.start) + 20.0 / Double(wave.bounds.width) * 96_000.0, accuracy: 130); XCTAssertEqual(here()[2].end, was.end); s.undo(); XCTAssertEqual(here()[2], was)
+            d.click(wave, 100, 30, clicks: 2); d.settle(); d.shot("pads-close")
+            // A grid with the pads' names, and one pad on the keys.
+            s.newClip(on: kit, at: 0); let c = s.project.clip(s.openClip!)!; guard case .pattern(let g) = c.content else { return XCTFail() }; XCTAssertEqual(g.lanes.map(\.pitch), Array(36...51)); d.settle(); d.shot("pads-steps")
+            s.panel = .pads; s.playOnKeys(); let keys = s.track!; XCTAssertEqual(keys.kind, .instrument); XCTAssertEqual(keys.instrument!.pads!.count, 1); XCTAssertEqual(s.kitTrack?.id, kit, "the pads stay on screen")
+            // A sound chosen from the Library never replaces the pads.
+            s.selectedTrack = kit; s.choose(Presets.drums[1].instrument); XCTAssertNotEqual(s.selectedTrack, kit); XCTAssertTrue(s.project.channel(kit)!.isKit)
+            let u = d.root.appendingPathComponent("Pads.faderwood"); XCTAssertTrue(s.save(to: u)); let again = Studio(root: d.root, live: false); XCTAssertTrue(again.openProject(u)); XCTAssertEqual(again.pads, here()); XCTAssertNil(again.notice); again.engine.shutDown()
+        }
+        let small = Desk(size: NSSize(width: 1080, height: 640)); small.studio.panel = .pads; small.studio.addKit(); small.studio.load([try bursts(small, "Voice.wav")], pad: 0); small.settle(0.6); small.shot("pads-small"); small.studio.beginSampling(); small.settle(); small.shot("pads-small-waiting"); small.studio.cancelSampling(); small.studio.panel = .master; small.shot("master-small"); small.close()
+    }
+    func testRecordingIntoAPad() throws {
+        try desk { d, s in
+            s.panel = .pads; s.addKit(); let kit = s.selectedTrack!, tick = UInt64(1 / Studio.hostToSeconds); @MainActor func here() -> [Pad] { s.project.channel(kit)!.instrument!.pads! }
+            @MainActor func idle() { for _ in 0..<60 where s.isSaving { d.settle(0.05) } }
+            // While a pad is awaited, hitting one doesn't play it. Held: ends on letting go. Tapped: ends on the next tap.
+            s.beginSampling(); d.settle(); d.shot("pads-waiting"); let t = mach_absolute_time()
+            s.midi.receive(.noteOn(channel: 9, pitch: 41, velocity: 90), at: t); d.settle(); XCTAssertEqual(s.sampling, .recording(pad: 5, since: t, latched: false)); XCTAssertEqual(s.selectedPad, 5); d.shot("pads-recording")
+            s.midi.receive(.noteOff(channel: 9, pitch: 41), at: t + tick); d.settle(0.05); XCTAssertEqual(s.sampling, .off); idle(); XCTAssertNil(here()[5].file); XCTAssertNotNil(s.notice, "no microphone here, and it says so"); s.notice = nil
+            s.beginSampling(); s.midi.receive(.noteOn(channel: 0, pitch: 48, velocity: 90), at: t); s.midi.receive(.noteOff(channel: 0, pitch: 48), at: t + tick / 10); d.settle(); XCTAssertEqual(s.sampling, .recording(pad: 0, since: t, latched: true), "keys work too")
+            s.midi.receive(.noteOn(channel: 0, pitch: 48, velocity: 90), at: t + tick * 2); d.settle(0.05); XCTAssertEqual(s.sampling, .off); idle(); s.midi.receive(.noteOff(channel: 0, pitch: 48)); d.settle(held: []); XCTAssertEqual(s.held, []); s.notice = nil
+            s.beginSampling(); s.panel = .mixer; XCTAssertEqual(s.sampling, .off, "leaving the pads stops waiting"); s.panel = .pads
+            // A take at 44.1 kHz: a tone from 1.5 s to 2.0 s, with the pad held from 1.2 s to 2.4 s.
+            @MainActor func take(_ level: Float, _ from: Double, _ to: Double) throws { try s.file.create(); let u = s.file.audio.appendingPathComponent("x.recording.wav"), w = try WavWriter(u, rate: 44_100, channels: 1)
+                try (0..<132_300).map { $0 >= 66_150 && $0 < 88_200 ? sinf(Float($0) * 0.0627) * level : 0 }.withUnsafeBufferPointer { try w.write($0) }; try w.close(); let done = expectation(description: "placed")
+                Task { @MainActor in await s.place(AudioInput.Take(file: u, frames: 132_300, rate: 44_100, hostTime: t, dropped: 0), pad: 2, on: kit, from: t + UInt64(from * Double(tick)), to: t + UInt64(to * Double(tick))); done.fulfill() }; wait(for: [done], timeout: 10); XCTAssertFalse(FileManager.default.fileExists(atPath: u.path)) }
+            try take(0.5, 1.2, 2.4); let p = here()[2]; XCTAssertEqual(p.name, "Sample 1"); XCTAssertEqual(Double(p.end - p.start), 24_000, accuracy: 3_000); let src = try XCTUnwrap(s.engine.source(p.file!)); XCTAssertEqual(Double(src.frames), 1.25 * 48_000, accuracy: 200)
+            XCTAssertEqual(Double(p.start), 0.33 * 48_000, accuracy: 400, "the silence before it is skipped, not the start of the sound"); XCTAssertGreaterThan(src.peak(p.start, p.start + 700), 0.2)
+            try take(0, 1.2, 2.4); XCTAssertEqual(here()[2], p, "silence never replaces a sound"); XCTAssertNotNil(s.notice); s.notice = nil; try take(0.5, 1.6, 1.61); XCTAssertEqual(here()[2], p); XCTAssertNotNil(s.notice)
+            s.editPad("Tune") { $0.tune = -5 }; try take(0.5, 1.2, 2.4); XCTAssertEqual(here()[2].name, "Sample 2"); XCTAssertEqual(here()[2].tune, -5)
+        }
+    }
+    func testMasterPanel() throws {
+        desk { d, s in
+            d.key("l"); XCTAssertEqual(s.panel, .master); d.shot("master"); s.useChain(.punchy); d.settle(); d.shot("master-chain"); s.undo()
+            s.edit("x") { $0.tracks[1].instrument = Presets.synths[0].instrument }; s.flush(); d.settle()
+            s.matchLoudness(to: -14); XCTAssertNotNil(s.mastering); d.settle(0.1); d.shot("master-measuring"); for _ in 0..<600 where s.mastering != nil { d.settle(0.05) }
+            XCTAssertNil(s.mastering); XCTAssertEqual(s.project.master.effects.map(\.kind), [.maximizer], "takes the limiter's place"); XCTAssertEqual(s.loudness.integrated!, -14, accuracy: 0.15); d.shot("master-matched")
+            s.matchLoudness(to: -9); s.mastering?.cancel(); let was = s.project.master; for _ in 0..<200 where s.mastering != nil { d.settle(0.05) }; XCTAssertEqual(s.project.master, was, "cancelling changes nothing"); s.undo(); XCTAssertEqual(s.project.master.effects.map(\.kind), [.limiter])
+        }
     }
     func testPadsSelectTracks() throws {
         desk { d, s in

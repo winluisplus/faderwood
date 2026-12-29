@@ -353,7 +353,7 @@ final class TracksView: StudioView {
             (c.loopLength == nil ? "Loop to 4×" : "Stop Looping", !c.isPattern, { s.edit("Loop") { if c.loopLength == nil { $0.loopClip(c.id, to: $0.end(of: c, times: 4)) } else { $0.unloopClip(c.id) } } }),
             (c.muted ? "Unmute" : "Mute", true, { let ids = s.selectedClips; s.edit("Mute Clip") { p in for i in ids { p.withClip(i) { $0.muted = !c.muted } } } })]
         if case .audio(let a) = c.content {
-            items += [nil, ("Make Instrument from Clip", true, { s.makeSampler(from: c) })]
+            items += [nil, ("Make Instrument from Clip", true, { s.makeSampler(from: c) }), ("Chop to Pads", true, { s.chopToPads(c) })]
             if s.engine.missingFiles.contains(a.file) { items.append(("Locate File…", true, { s.locate(a.file) })) }
         }
         if c.isPattern { items += [nil, ("Convert to Piano Roll", true, { s.edit("Convert") { $0.withClip(c.id) { let n = $0.soundingNotes.map { Note(start: $0.start, length: $0.length, pitch: $0.pitch, velocity: $0.velocity) }; $0.loopLength = nil; $0.loopPhase = 0; $0.content = .midi(n) } } })] }

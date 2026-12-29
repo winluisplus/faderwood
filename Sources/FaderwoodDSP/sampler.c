@@ -66,14 +66,18 @@ static void render(Sampler *s, const float *p, float *L, float *R, int from, int
         float d = ov_rate(z->decay), r = ov_rate(z->release + p[P_RELEASE]);
         int64_t end = z->end > 0 && z->end < z->source.frames ? z->end : z->source.frames;
         int loop = z->loopEnd > z->loopStart + 8 && z->loopEnd <= z->source.frames;
+        int64_t first = z->offset, last = end - 1; // a reversed zone reads from the last back to the first
         for (int k = from; k < to; k++) {
             float e;
             if (v->env.stage == 2 && v->hold > 0) { v->hold--; e = v->env.level; }
             else e = ov_env(&v->env, a, d, z->sustain, r);
             if (!v->env.stage) { v->on = 0; break; }
-            int64_t f = (int64_t)v->pos; float t = (float)(v->pos - f);
+            int64_t f = (int64_t)v->pos, dir = 1; float t = (float)(v->pos - f);
+            if (z->reverse) { f = first + last - f; dir = -1; }
+            // A sound cut off partway through fades for its last 2 ms instead of clicking.
+            if (z->end > 0 && !(loop && v->env.stage != 3)) { double left = (end - v->pos) / step; if (left < 96) e *= (float)(left / 96); }
             for (int c = 0; c < 2; c++) { // cubic Hermite
-                float y0 = at(&z->source, f - 1, c), y1 = at(&z->source, f, c), y2 = at(&z->source, f + 1, c), y3 = at(&z->source, f + 2, c);
+                float y0 = at(&z->source, f - dir, c), y1 = at(&z->source, f, c), y2 = at(&z->source, f + dir, c), y3 = at(&z->source, f + 2 * dir, c);
                 float c1 = 0.5f * (y2 - y0), c2 = y0 - 2.5f * y1 + 2 * y2 - 0.5f * y3, c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
                 float y = ((c3 * t + c2) * t + c1) * t + y1;
                 v->lp[c] += (y - v->lp[c]) * lp;

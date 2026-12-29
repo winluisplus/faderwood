@@ -7,8 +7,8 @@ public final class RuntimeNode {
     let node: OpaquePointer
     public let unit: AUAudioUnit?
     private let keep: AnyObject?
-    var zones: ZoneSet? { didSet { if let oldValue { retired.append(oldValue) } } }
-    private var retired: [ZoneSet] = []     // voices may still be sounding from these
+    var zones: ZoneSet? { didSet { for s in oldValue?.sources ?? [] where !retired.contains(where: { $0 === s }) { retired.append(s) } } }
+    private var retired: [AudioSource] = []     // voices may still be sounding from these
     /// Samples between sound going in and coming out, last time we asked.
     private(set) var delay = 0
     init(_ node: OpaquePointer, unit: AUAudioUnit? = nil, keep: AnyObject? = nil) { self.node = node; self.unit = unit; self.keep = keep; delay = unit == nil ? delay : measured }
