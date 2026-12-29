@@ -168,6 +168,7 @@ struct MenuCommands: SwiftUI.Commands {
         case "x": s.panel = s.panel == .mixer ? nil : .mixer
         case "p", "e": s.panel = s.panel == .editor ? nil : .editor
         case "b": s.panel = s.panel == .sound ? nil : .sound
+        case "n": s.padRepeat.toggle()
         case "g": s.panel = s.panel == .pads ? nil : .pads
         case "l": s.panel = s.panel == .master ? nil : .master
         case "y": s.showLibrary.toggle()

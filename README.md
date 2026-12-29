@@ -21,6 +21,8 @@ play the pieces back as a beat.
 - **Chop it.** Spread one recording over the pads, at each hit or in equal parts.
 - **Play it your way.** Use your controller's pads or keys, the mouse, or the computer keyboard.
   One sample can also be spread over a whole keyboard and played as a melody.
+- **Roll it.** Turn on note repeat and hold a pad for hi-hat rolls and stutters, always in time
+  with the song.
 - **Make it yours.** Trim, reverse, loop and tune each pad, and let pads cut each other off.
 - **Build the beat.** Record your playing, or fill in a step grid with a row for each pad.
 
@@ -119,8 +121,9 @@ It was made with an MPK mini 3. Other MIDI keyboards connect the same way.
 | X | Mixer | P | Editor |
 | B | Sound | Y | Library |
 | G | Pads | L | Master |
-| Q | Quantize | Cmd-T | Split at playhead |
-| Cmd-D | Duplicate clips | Cmd-K | Play notes from the computer keyboard |
+| Q | Quantize | N | Note repeat for pads |
+| Cmd-D | Duplicate clips | Cmd-T | Split at playhead |
+| Cmd-K | Play notes from the computer keyboard | | |
 
 Drag a clip's right edge to trim it, or the top of that edge to loop it. Hold Option while
 dragging to copy, and Control to ignore the grid. Double-click empty space to make a clip
@@ -142,6 +145,8 @@ Keys work too: every sixteen keys from C2 play pads 1 to 16.
 - **Play on Keys** puts a sample on a new track, where every key plays it at its own pitch.
 - **Hold** stops when you let go, **Loop** repeats until you do, and pads in the same **Choke**
   group cut each other off.
+- **Repeat** (or the **N** key) plays a held pad again and again, from 1/4 notes to 1/32 triplets.
+  You can change the speed while you hold it, and recorded repeats land exactly on the grid.
 - **New Pattern** makes a step grid with a row for each pad.
 
 You can also drop audio files on the pads.
@@ -197,7 +202,7 @@ Projects with changes need this version or later.
 
 Tuning notes inside chords, stretching parts of a clip separately, loop
 libraries, automatic drummers, notation, surround, video, take comping and opening Logic
-projects. Pads have no note repeat yet. Tempo changes happen at once; gradual speeding up or slowing down needs several small
+projects. Tempo changes happen at once; gradual speeding up or slowing down needs several small
 changes.
 
 ## Free sounds

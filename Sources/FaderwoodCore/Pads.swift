@@ -33,6 +33,14 @@ public struct Pad: Codable, Equatable, Sendable {
     }
 }
 
+/// How often a held pad plays again.
+public enum RepeatRate: String, CaseIterable, Sendable {
+    case quarter = "1/4", quarterT = "1/4 triplet", eighth = "1/8", eighthT = "1/8 triplet", sixteenth = "1/16", sixteenthT = "1/16 triplet", thirtySecond = "1/32", thirtySecondT = "1/32 triplet"
+    public var ticks: Int {
+        switch self { case .quarter: 960; case .quarterT: 640; case .eighth: 480; case .eighthT: 320; case .sixteenth: 240; case .sixteenthT: 160; case .thirtySecond: 120; case .thirtySecondT: 80 }
+    }
+}
+
 extension Instrument {
     public static func kit() -> Instrument { var i = Instrument(.pads, name: "Pads"); i.pads = Array(repeating: Pad(), count: Pad.count); return i }
     /// One pad spread over the whole keyboard, at its own pitch on C3.

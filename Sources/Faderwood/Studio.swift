@@ -80,6 +80,8 @@ struct Preferences: Codable {
 
     @Published var selectedPad = 0
     @Published var sampling = Sampling.off
+    @Published var padRepeat = false { didSet { midi.repeatPads(padRepeat ? repeatRate : nil) } }
+    @Published var repeatRate = RepeatRate.sixteenth { didSet { midi.repeatPads(padRepeat ? repeatRate : nil) } }
     var sampledTrack: UUID?, closeInput = false, listeningSince = Date()
     @Published var loudness = LoudnessMeter()           // of what has played since the start
     @Published var loudnessTarget = -14.0
@@ -206,7 +208,7 @@ struct Preferences: Codable {
     private func frame() {
         frames += 1
         if engineDirty { flush() }
-        engine.collect()
+        engine.collect(); midi.collectRepeats()
         if isPlaying {
             let t = project.ticks(engine.position)
             if t != live.tick { live.tick = t; follow() }

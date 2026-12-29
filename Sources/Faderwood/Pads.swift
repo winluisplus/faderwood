@@ -167,6 +167,13 @@ struct PadsPanel: View {
                 PanelHeader(title: t.name) {
                     SampleButton(live: studio.live)
                     Spacer()
+                    if studio.sampling == .off {     // a pad being recorded doesn’t repeat
+                        Button { studio.padRepeat.toggle() } label: {
+                            Label("Repeat", systemImage: "repeat").foregroundStyle((studio.padRepeat ? Theme.accent : Theme.text).ui).padding(.horizontal, 8).frame(height: 19)
+                                .background(RoundedRectangle(cornerRadius: 5).fill(studio.padRepeat ? Theme.accent.ui.opacity(0.25) : Theme.control.ui)).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityAddTraits(studio.padRepeat ? .isSelected : []).help("Held pads play again and again, in time with the song (N)")
+                        Picker("Repeat every", selection: $studio.repeatRate) { ForEach(RepeatRate.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.labelsHidden().frame(width: 104).help("How often a held pad repeats. You can change it while you hold one.")
+                    }
                     Button("Load Sound…") { Commands.loadPad(studio) }.help("Put audio files on this pad and the ones after it. You can also drop them on a pad.")
                     Menu("Chop") {
                         Button("At Each Hit") { studio.chop(p, .hits) }; Divider()

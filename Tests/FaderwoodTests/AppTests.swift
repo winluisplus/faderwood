@@ -1,3 +1,4 @@
+import FaderwoodDSP
 import AppKit
 import AVFoundation
 import CoreMIDI
@@ -261,6 +262,13 @@ import FaderwoodCore
             d.mouse(v, .leftMouseDown, centre(0).0, centre(0).1); d.settle(held: [36]); XCTAssertEqual(s.held, [36]); d.mouse(v, .leftMouseUp, centre(0).0, centre(0).1); d.settle(held: []); XCTAssertEqual(s.held, []); XCTAssertGreaterThan(v.rect(0).minY, v.rect(15).minY, "pad 1 is at the bottom")
             s.typing = true; d.key("s", code: 1); d.settle(held: [38]); XCTAssertEqual(s.held, [38], "S is pad 3")
             _ = Keys.handle(s, NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: d.window.windowNumber, context: nil, characters: "s", charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1)!); s.typing = false; d.settle(held: []); XCTAssertEqual(s.held, [])
+            // Note repeat: a held pad fills a recording, exactly on the grid.
+            d.key("n"); XCTAssertTrue(s.padRepeat); s.repeatRate = .eighth; d.settle(); d.shot("pads-repeat"); s.seek(0); s.edit("x") { $0.countInBars = 0 }; let had = s.project.channel(kit)!.clips.count
+            var begun = false; Task { @MainActor in await s.startRecording(); begun = true }; while !begun { d.settle(0.02) }
+            s.midi.receive(.noteOn(channel: 9, pitch: 36, velocity: 101)); var l = [Float](repeating: 0, count: 512), r = l; for k in 0..<150 { ov_render(s.engine.raw, &l, &r, 512, mach_absolute_time()); if k % 20 == 0 { d.settle(0.01) } }
+            s.midi.receive(.noteOff(channel: 9, pitch: 36)); s.stopRecording(); d.settle(held: []); let clips = s.project.channel(kit)!.clips; XCTAssertEqual(clips.count, had + 1)
+            if case .midi(let n)? = clips.last?.content { XCTAssertGreaterThan(n.count, 4); XCTAssertEqual(n.map { $0.start % 480 }.filter { $0 != 0 }, []); XCTAssertEqual(Set(n.map(\.velocity)), [101]); XCTAssertEqual(Set(n.map(\.start)).count, n.count) } else { XCTFail("no notes") }
+            s.undo(); d.key("n"); XCTAssertFalse(s.padRepeat)
             // Chop, trim one piece, undo.
             s.selectedPad = 0; s.chop(here()[0], .hits); d.settle(0.6); XCTAssertEqual(here().filter { $0.file != nil }.count, 5); XCTAssertEqual(s.selectedTrack, kit)
             for k in 1..<5 { XCTAssertEqual(Double(here()[k].start), Double(k * 19_200 + 2_400), accuracy: 200) }

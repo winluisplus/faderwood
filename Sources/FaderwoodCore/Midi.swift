@@ -95,7 +95,10 @@ public struct RecordClock: Sendable {
 
 /// Collects played notes while recording. Times are elapsed samples.
 public struct NoteRecorder: Sendable {
-    public struct Take: Sendable { public var start, end: Int64; public var pitch, velocity: Int }
+    public struct Take: Sendable {
+        public var start, end: Int64; public var pitch, velocity: Int
+        public init(start: Int64, end: Int64, pitch: Int, velocity: Int) { self.start = start; self.end = end; self.pitch = pitch; self.velocity = velocity }
+    }
     private var open: [Int: (Int64, Int)] = [:]
     public private(set) var takes: [Take] = []
     public init() {}
@@ -105,6 +108,8 @@ public struct NoteRecorder: Sendable {
         guard let (s, v) = open.removeValue(forKey: pitch), t > 0 else { return }
         takes.append(Take(start: s, end: max(t, s + 1), pitch: pitch, velocity: v))
     }
+    /// A whole note at once, from note repeat.
+    public mutating func add(_ t: Take) { takes.append(t) }
     public mutating func finish(at t: Int64) { for p in Array(open.keys) { off(p, at: t) } }
     /// Absolute timeline notes. A note struck just before the count-in ends is moved to the start, not lost.
     public func notes(_ clock: RecordClock, project: Project) -> [Note] {

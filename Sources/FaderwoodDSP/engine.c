@@ -12,8 +12,9 @@
 #define WAITING 4096
 #define JUMPS 1024
 #define LINE 131072
+#define REPEATS 64
 
-typedef enum { CMD_PLAY, CMD_STOP, CMD_SEEK, CMD_MIDI, CMD_PANIC } CommandType;
+typedef enum { CMD_PLAY, CMD_STOP, CMD_SEEK, CMD_MIDI, CMD_PANIC, CMD_REPEAT } CommandType;
 typedef struct { CommandType type; int64_t a, b; int32_t slot; uint8_t m[3]; } Command;
 typedef struct { int64_t end; uint8_t pitch; uint8_t on; } ActiveNote;
 
@@ -28,6 +29,9 @@ typedef struct {
     float left, right, sends[2];
     int primed;
 } SlotState;
+
+/// A pad under note repeat. `due` until its first hit, so that a tap between two lines still sounds on the next one.
+typedef struct { int32_t slot; uint8_t pitch, velocity; int used, down, due, fresh, sounding; int64_t last, off; } Repeat;
 
 struct OvEngine {
     _Atomic(const OvSnapshot *) pending;
@@ -57,6 +61,8 @@ struct OvEngine {
     Jump jumps[JUMPS]; uint32_t jumpCount;
     Command live[RING]; int liveCount;
     OvLoudness loudness;
+    Repeat repeats[REPEATS]; int64_t repeatOrigin; _Atomic double repeatEvery;
+    OvRepeated repeated[RING]; _Atomic uint32_t repeatedHead, repeatedTail;
 };
 
 float ov_fader_gain(float p) { p = ov_clamp(p, 0, 1); return 2.0f * p * p * p; }
@@ -98,6 +104,15 @@ void ov_seek(OvEngine *e, int64_t p) { push(e, (Command){ .type = CMD_SEEK, .a =
 void ov_panic(OvEngine *e) { push(e, (Command){ .type = CMD_PANIC }); }
 void ov_midi(OvEngine *e, int32_t slot, uint8_t s, uint8_t a, uint8_t b) {
     push(e, (Command){ .type = CMD_MIDI, .slot = slot, .m = { s, a, b } });
+}
+void ov_repeat_every(OvEngine *e, double quarters) { atomic_store(&e->repeatEvery, quarters); }
+void ov_repeat(OvEngine *e, int32_t slot, uint8_t pitch, uint8_t velocity, int32_t down) {
+    push(e, (Command){ .type = CMD_REPEAT, .slot = slot, .a = down, .m = { 0, pitch, velocity } });
+}
+int32_t ov_take_repeated(OvEngine *e, OvRepeated *out, int32_t most) {
+    uint32_t t = atomic_load_explicit(&e->repeatedTail, memory_order_relaxed), h = atomic_load_explicit(&e->repeatedHead, memory_order_acquire); int32_t n = 0;
+    while (t != h && n < most) out[n++] = e->repeated[t++ % RING];
+    atomic_store_explicit(&e->repeatedTail, t, memory_order_release); return n;
 }
 OvClock ov_clock(OvEngine *e) {
     OvClock c; uint32_t a, b;
@@ -182,6 +197,19 @@ static int64_t position_at(const OvEngine *e, int64_t t) {
     return j->position + (j->playing && t > j->time ? t - j->time : 0);
 }
 
+static void repeat(OvEngine *e, const Command *c) {
+    Repeat *r = NULL, *old = NULL; int held = 0;
+    for (int i = 0; i < REPEATS; i++) {
+        Repeat *k = &e->repeats[i];
+        if (k->used && k->slot == c->slot && k->pitch == c->m[1]) r = k;
+        else if (!k->down && !k->due && !k->sounding && (!old || (old->used && !k->used))) old = k;
+        held |= k->down;
+    }
+    if (!c->a) { if (r) { r->down = 0; if (r->sounding) r->off = e->time; } return; }
+    if (!r) { if (!old) return; r = old; *r = (Repeat){ .slot = c->slot, .pitch = c->m[1], .used = 1, .last = INT64_MIN / 2 }; }
+    if (!held) e->repeatOrigin = e->time;
+    r->velocity = c->m[2]; r->down = r->due = r->fresh = 1;
+}
 static void begin(OvEngine *e, int64_t position, int64_t countIn) {
     e->position = position - countIn; e->gate = position; e->elapsed = -countIn;
     e->startFade = 1; e->releaseAll = 1; e->clickLevel = 0;
@@ -196,7 +224,8 @@ static void commands(OvEngine *e) {
             case CMD_PLAY: begin(e, c.a, c.b); e->playing = 1; e->stopping = 0; jumped(e); break;
             case CMD_STOP: if (e->playing) e->stopping = 1; break;
             case CMD_SEEK: begin(e, c.a, 0); jumped(e); break;
-            case CMD_PANIC: e->releaseAll = 2; break;
+            case CMD_PANIC: e->releaseAll = 2; for (int i = 0; i < REPEATS; i++) e->repeats[i].down = e->repeats[i].due = 0; break;
+            case CMD_REPEAT: repeat(e, &c); break;
             case CMD_MIDI: e->live[e->liveCount++] = c; break;
         }
     }
@@ -256,6 +285,51 @@ static void gather(OvEngine *e, const OvTrack *t, EventList *out, int n, int con
     }
 }
 
+static const OvTempo *tempo_at(const OvSnapshot *s, int64_t p) {
+    int i = s->tempoCount - 1; while (i > 0 && s->tempos[i].from > p) i--;
+    return &s->tempos[i];
+}
+
+/// How many samples ago the last line of the repeat grid was heard at engine time `t`; under 1 means now. Sets the distance between lines.
+static double since_line(const OvEngine *e, int64_t t, double every, double *step, int *playing) {
+    uint32_t oldest = e->jumpCount > JUMPS ? e->jumpCount - JUMPS : 0, i = e->jumpCount;
+    while (i > oldest && e->jumps[(i - 1) % JUMPS].time > t) i--;
+    const Jump *j = i > oldest ? &e->jumps[(i - 1) % JUMPS] : NULL;
+    *playing = j && j->playing;
+    int64_t p = *playing ? j->position + t - j->time : e->position;
+    const OvTempo *m = tempo_at(e->current, *playing && p < j->gate ? j->gate : p);
+    *step = every * m->quarter;
+    // Clip notes start on the nearest whole sample, so a line belongs to the sample within half of it.
+    double x = (*playing ? (double)p - m->anchor : (double)(t - e->repeatOrigin)) + 0.5;
+    return x - floor(x / *step) * *step;
+}
+static void repeats(OvEngine *e, const OvTrack *t, EventList *out, int n) {
+    double every = atomic_load_explicit(&e->repeatEvery, memory_order_relaxed);
+    for (int k = 0; k < REPEATS; k++) {
+        Repeat *r = &e->repeats[k];
+        if (r->slot != t->slot || !(r->down || r->due || r->sounding)) continue;
+        if (every <= 0) r->down = r->due = 0;
+        for (int i = 0; i < n; i++) {
+            int64_t now = e->time + i;
+            if (r->sounding && now >= r->off) { emit(out, i, 0x80, r->pitch, 0); r->sounding = 0; }
+            if (!r->down && !r->due) continue;
+            double step; int playing; double ago = since_line(e, now - t->wait, every, &step, &playing);
+            // A pad hit just after a line was meant for it: play at once. The time since its last hit keeps that from doubling.
+            int hit = ago < 1 || (r->fresh && ago < fmin(step * 0.25, 2880)); r->fresh = 0;
+            if (!hit || now - r->last < step * 0.3) continue;
+            if (r->sounding) emit(out, i, 0x80, r->pitch, 0);
+            emit(out, i, 0x90, r->pitch, r->velocity);
+            r->last = now; r->due = 0; r->sounding = 1; r->off = now + (int64_t)(step * 0.75);
+            int64_t at = e->elapsed + (now - e->time) - t->wait - (int64_t)ago;
+            uint32_t h = atomic_load_explicit(&e->repeatedHead, memory_order_relaxed);
+            if (playing && at >= 0 && h - atomic_load_explicit(&e->repeatedTail, memory_order_acquire) < RING) {
+                e->repeated[h % RING] = (OvRepeated){ at, (int64_t)(step * 0.75), t->slot, r->pitch, r->velocity };
+                atomic_store_explicit(&e->repeatedHead, h + 1, memory_order_release);
+            }
+        }
+    }
+}
+
 /// What the instrument hears now: live playing at once, clips after their wait.
 static void listen(OvEngine *e, const OvTrack *t, EventList *out, int n, int content) {
     SlotState *st = &e->slots[t->slot];
@@ -276,6 +350,7 @@ static void listen(OvEngine *e, const OvTrack *t, EventList *out, int n, int con
         Command *c = &e->live[i];
         if (c->slot < 0 || c->slot == t->slot) emit(out, 0, c->m[0], c->m[1], c->m[2]);
     }
+    repeats(e, t, out, n);
     while (st->out != st->in && out->count < EVENTS) {
         WaitingEvent *w = &st->waiting[st->out % WAITING]; if (w->due >= e->time + n) break;
         emit(out, w->due > e->time ? (int)(w->due - e->time) : 0, w->m[0], w->m[1], w->m[2]); st->out++;
@@ -326,11 +401,6 @@ static void read_monitor(OvEngine *e, int n) {
             e->monitorBlock[c][i] = e->monitor[c][a % MONITOR] * (1 - f) + e->monitor[c][(a + 1) % MONITOR] * f;
         e->monitorRead += ratio;
     }
-}
-
-static const OvTempo *tempo_at(const OvSnapshot *s, int64_t p) {
-    int i = s->tempoCount - 1; while (i > 0 && s->tempos[i].from > p) i--;
-    return &s->tempos[i];
 }
 
 /// What a plug-in is told: the place in the song of the sound it is about to get.
@@ -509,6 +579,7 @@ void ov_render(OvEngine *e, float *left, float *right, int32_t frames, uint64_t 
 void ov_reset(OvEngine *e) {
     adopt(e); commands(e);
     e->playing = e->stopping = e->liveCount = 0; e->clickLevel = 0; ov_loudness_clear(&e->loudness);
+    memset(e->repeats, 0, sizeof e->repeats);
     memset(e->slots, 0, sizeof e->slots); e->jumpCount = 0; jumped(e);
     if (e->current) { empty(e->current->directLine); empty(e->current->clickLine); }
     if (e->current) for (int i = 0; i < e->current->trackCount; i++) {

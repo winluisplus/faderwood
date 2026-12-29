@@ -110,6 +110,14 @@ OvClock ov_clock(OvEngine *e);
 void ov_midi(OvEngine *e, int32_t slot, uint8_t status, uint8_t data1, uint8_t data2);
 void ov_panic(OvEngine *e);
 
+/// Note repeat. A held note plays again on every line of a grid this many quarter notes apart; 0 lets go of them all.
+/// The grid is the song's while it plays, and otherwise starts with the first note held.
+void ov_repeat_every(OvEngine *e, double quarters);
+void ov_repeat(OvEngine *e, int32_t slot, uint8_t pitch, uint8_t velocity, int32_t down);
+/// What was repeated while the song played, in samples since play, as heard. One consumer thread; at most 1024 are kept.
+typedef struct { int64_t elapsed, length; int32_t slot; uint8_t pitch, velocity; } OvRepeated;
+int32_t ov_take_repeated(OvEngine *e, OvRepeated *out, int32_t most);
+
 void ov_monitor_configure(OvEngine *e, double sampleRate);
 void ov_monitor_write(OvEngine *e, const float *left, const float *right, int32_t frames);
 

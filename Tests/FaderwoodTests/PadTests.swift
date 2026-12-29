@@ -64,6 +64,60 @@ import XCTest
         XCTAssertEqual(Pad.index(pitch: 36, fromKeys: true), 0); XCTAssertEqual(Pad.index(pitch: 0, fromKeys: false), 12); XCTAssertEqual(Pad.index(pitch: 127, fromKeys: true), 15)
         var p = Pad(name: "a", file: "f", end: 4_800); p.trim(start: 9_000, frames: 4_800); XCTAssertEqual(p.start, 4_320); p.trim(end: 0, frames: 4_800); XCTAssertEqual(p.end, 4_800); p.trim(start: -5, frames: 4_800); XCTAssertEqual(p.start, 0)
     }
+    /// A kit whose pads 1 and 2 are single clicks, so that every hit can be found in the sound to the sample.
+    private func clicks(_ change: (inout Project) -> Void = { _ in }) -> (Rig, Project, MidiInput, UUID) {
+        let rig = Rig(); rig.file("click.wav", frames: 2_000) { $0 < 60 ? 0.8 : 0 }
+        var p = Rig.dry(), i = Instrument.kit(); for k in 0..<2 { i.pads![k] = Pad(name: "c", file: "click.wav", end: 2_000); i.pads![k].velocity = 0; i.pads![k].pan = k == 0 ? -1 : 1 }
+        let id = p.addTrack(.drums, instrument: i); change(&p); rig.engine.update(p)
+        let m = MidiInput(engine: rig.engine), slot = rig.engine.slot(id); m.route(melodic: 1000, drums: slot, kits: [slot], mapped: []); return (rig, p, m, id)
+    }
+    /// Where pulses begin: the first sample to rise out of silence.
+    private func at(_ x: [Float]) -> [Int] { x.indices.filter { abs(x[$0]) > 0.0005 && ($0 == 0 || abs(x[$0 - 1]) <= 0.0005) } }
+    private func pad(_ m: MidiInput, _ n: Int, _ on: Bool) { m.receive(on ? .noteOn(channel: 9, pitch: 35 + n, velocity: 100) : .noteOff(channel: 9, pitch: 35 + n)) }
+
+    func testRepeatWithoutTheSongStartsAtOnceAndKeepsTime() {
+        let (rig, _, m, _) = clicks(); m.repeatPads(.sixteenth)       // 120 BPM: every 6,000 samples
+        _ = rig.render(1_000); pad(m, 1, true); XCTAssertEqual(at(rig.render(13_000).l), [0, 6_000, 12_000])
+        pad(m, 2, true); XCTAssertEqual(at(rig.render(5_120).r), [0, 5_000], "a second pad, just late, plays at once and then joins the first one’s time")
+        m.repeatPads(.eighthT); XCTAssertEqual(at(rig.render(12_000).l).map { ($0 + 18_120) % 8_000 }.filter { $0 != 0 }, [], "a new rate counts while held"); _ = rig.render(80)
+        pad(m, 1, false); pad(m, 2, false); XCTAssertEqual(rig.render(30_000).l.peak, 0, "letting go stops it")
+        m.repeatPads(nil); pad(m, 1, true); XCTAssertEqual(at(rig.render(30_000).l).count, 1); pad(m, 1, false)
+        m.repeatPads(.quarter); pad(m, 1, true); _ = rig.render(100); m.repeatPads(nil); XCTAssertEqual(rig.render(60_000).l.peak, 0, "switching it off lets go")
+    }
+    func testRepeatFollowsTheSongAndIsRecordedOnTheGrid() {
+        for bpm in [120.0, 97.3, 174.61] {
+            let (rig, p, m, id) = clicks { $0.tempo = bpm }, slot = rig.engine.slot(id); m.repeatPads(.sixteenthT); m.beginRecording(slots: [slot], latency: 0); rig.engine.play(from: 0)
+            let early = 512 * 5; _ = rig.render(early); pad(m, 1, true); let out = rig.render(100_000 / 512 * 512).l; pad(m, 1, false); _ = rig.render(512)
+            let lines = (0..<400).map { Int(p.samples($0 * 160)) }, heard = at(out).map { $0 + early }, first = lines.first { $0 >= early }!
+            XCTAssertEqual(heard, lines.filter { $0 >= first && $0 < early + out.count }, "\(bpm)")
+            let r = m.endRecording(at: 1_000_000)[slot]!.notes(RecordClock(start: 0, cycle: nil), project: p)
+            XCTAssertEqual(r.map { $0.start % 160 }.filter { $0 != 0 }, []); XCTAssertEqual(r.count, heard.count); XCTAssertEqual(r.map(\.length).max()!, 120, "with room between the notes")
+        }
+    }
+    func testAPadHitJustLateOrTappedStillCounts() {
+        let (rig, p, m, id) = clicks(), slot = rig.engine.slot(id); m.repeatPads(.eighth); m.beginRecording(slots: [slot], latency: 0); rig.engine.play(from: 0)      // lines 12,000 apart
+        _ = rig.render(12_800); pad(m, 1, true); XCTAssertEqual(at(rig.render(12_800).l), [0, 11_200], "800 late: at once, then on the grid"); pad(m, 1, false)
+        _ = rig.render(5_120); pad(m, 1, true); pad(m, 1, false); XCTAssertEqual(at(rig.render(20_480).l), [36_000 - 30_720], "a tap between lines sounds once, on the next")
+        let n = m.endRecording(at: 1_000_000)[slot]!.notes(RecordClock(start: 0, cycle: nil), project: p); XCTAssertEqual(n.map(\.start), [480, 960, 1_440])
+    }
+    func testRepeatThroughCountInCycleTempoAndStop() {
+        let (rig, p, m, id) = clicks { $0.cycle = Cycle(on: true, start: 0, end: 1_920); $0.countInBars = 1 }, slot = rig.engine.slot(id)
+        m.repeatPads(.quarter); m.beginRecording(slots: [slot], latency: 0); rig.engine.play(from: 0, countInBars: 1); pad(m, 1, true)      // two beats round, 24,000 each
+        let o = rig.render(96_000 + 48_000 * 2 + 100)       // the metronome is in the middle, the pad on the left
+        XCTAssertEqual(at(zip(o.l, o.r).map { $0 - $1 }), Array(0...8).map { $0 * 24_000 }, "count-in, then twice round without a gap or a double")
+        let n = m.endRecording(at: 96_100)[slot]!; XCTAssertEqual(n.takes.map(\.start), [0, 24_000, 48_000, 72_000, 96_000], "the count-in isn’t recorded")
+        XCTAssertEqual(n.notes(RecordClock(start: 0, cycle: (0, 48_000)), project: p).map(\.start), [0, 960, 0, 960, 0])
+        rig.engine.stop(); XCTAssertEqual(at(rig.render(48_000).l).count, 2, "still held after the song stops"); pad(m, 1, false); XCTAssertEqual(rig.render(48_000).l.peak, 0)
+        let (r2, q, m2, _) = clicks { $0.tempoChanges = [TempoChange(tick: 1_920, bpm: 90)] }; m2.repeatPads(.eighth); r2.engine.play(from: 0); pad(m2, 1, true)
+        XCTAssertEqual(at(r2.render(150_000).l), (0..<40).map { Int(q.samples($0 * 480)) }.filter { $0 < 150_000 }, "and across a tempo change")
+    }
+    func testRepeatWaitsWithTheRestOfTheSong() {
+        // The maximizer on another track makes the song arrive 248 samples later; the repeats must keep to what is heard.
+        let (rig, p, m, id) = clicks { let x = $0.addTrack(.drums, instrument: .kit()); $0.withChannel(x) { $0.effects = [Effect(.maximizer)] }; let k = $0.tracks[0].id; $0.withChannel(k) { $0.clips = [Clip(name: "", start: 0, length: 7_680, content: .midi([Note(start: 1_920, length: 240, pitch: 37)]))] } }
+        m.repeatPads(.quarter); m.beginRecording(slots: [rig.engine.slot(id)], latency: 0); rig.engine.play(from: 0); _ = rig.render(5_120); pad(m, 1, true); let o = rig.render(60_416)
+        XCTAssertEqual(at(o.l).last, at(o.r).last, "together with a clip’s note on the same beat"); XCTAssertEqual(at(o.r).count, 1)
+        XCTAssertEqual(m.endRecording(at: 1_000_000)[rig.engine.slot(id)]!.notes(RecordClock(start: 0, cycle: nil), project: p).map(\.start), [960, 1_920])
+    }
     func testPadsAreSavedAndOlderVersionsSaySo() throws {
         let u = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).faderwood"); defer { try? FileManager.default.removeItem(at: u) }
         var p = Project(), i = Instrument.kit(); XCTAssertEqual(p.neededFormat, 1); i.pads![3] = Pad(name: "x", file: "x.wav", start: 5, end: 900); i.pads![3].choke = 2; i.pads![3].reversed = true; p.addTrack(.drums, instrument: i)
