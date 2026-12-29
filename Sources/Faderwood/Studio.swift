@@ -197,7 +197,7 @@ struct Preferences: Codable {
             live.peaks[t.id] = (max(l, old.0 * 0.86), max(r, old.1 * 0.86))       // falls about 40 dB a second
         }
         if input.isOpen { live.input = max(input.peak, live.input * 0.86) }
-        if frames % 15 == 0 { live.load = engine.load }
+        if frames % 15 == 0 { live.load = engine.load; engine.checkDelays() }
         live.frame.send()
     }
     private func follow() {

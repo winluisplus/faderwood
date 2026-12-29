@@ -12,9 +12,12 @@
 #define OV_MAX_SLOTS 128
 #define OV_MAX_FX 8
 #define OV_PARAMS 32
+#define OV_LIMITER_DELAY 64        // samples
+#define OV_MAX_DELAY 130000        // the most plug-in delay that can be made up for, about 2.7 seconds
 
 typedef struct OvEngine OvEngine;
 typedef struct OvNode OvNode;
+typedef struct OvDelay OvDelay;     // a stereo delay line
 
 typedef enum { OV_TRACK_INSTRUMENT = 0, OV_TRACK_AUDIO, OV_TRACK_BUS, OV_TRACK_MASTER } OvTrackKind;
 typedef enum {
@@ -61,6 +64,9 @@ typedef struct {
     const OvNote *notes; int32_t noteCount;       // sorted by start
     const OvRegion *regions; int32_t regionCount;
     OvCurve volumeCurve, panCurve, sendCurves[2];
+    /// Samples by which clips (on a bus: its output) wait for slower plug-ins elsewhere. Live input never waits.
+    int32_t wait; OvDelay *line;
+    int32_t lag;                    // how far behind the transport the sound at this fader is; automation follows it
 } OvTrack;
 
 /// Tracks must be ordered: instruments and audio, then the two buses, then the master.
@@ -69,6 +75,7 @@ typedef struct {
     int64_t cycleStart, cycleEnd; int32_t cycleOn;
     double samplesPerBeat; int32_t beatsPerBar;
     int32_t metronome; float metronomeLevel;
+    int32_t directWait, clickWait; OvDelay *directLine, *clickLine;   // sound that passes the buses by, and the click
     void *owner;
 } OvSnapshot;
 
@@ -106,6 +113,9 @@ float ov_take_load(OvEngine *e);
 void ov_render(OvEngine *e, float *left, float *right, int32_t frames, uint64_t hostTime);
 /// Only while the engine is not being rendered elsewhere.
 void ov_reset(OvEngine *e);
+
+OvDelay *ov_delay_create(void);
+void ov_delay_destroy(OvDelay *d);
 
 OvNode *ov_node_create(OvNodeType type);
 void ov_node_destroy(OvNode *n);

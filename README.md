@@ -43,6 +43,7 @@ bass, so you can see how a whole song is put together. [More about it](Examples/
 - EQ, compressor, drive, chorus, delay, reverb and limiter
 - A synth, four drum kits and the Mac's built-in instruments, with more as free downloads
 - Audio Unit instruments and effects, SFZ instruments and SoundFonts
+- Plug-in delay compensation that keeps tracks in time without holding back what you play live
 - Autosave, recovery after a crash, and export to WAV or M4A, whole or track by track
 
 ## Get started
@@ -116,8 +117,7 @@ are independent, and the original recording is never changed.
 
 Note-by-note pitch correction (like Flex Pitch), stretching parts of a clip separately, loop
 libraries, automatic drummers, notation, surround, video, take comping and opening Logic
-projects. Tempo and time signature are fixed for a whole project. Plug-ins that add delay
-are not compensated for.
+projects. Tempo and time signature are fixed for a whole project.
 
 ## Free sounds
 

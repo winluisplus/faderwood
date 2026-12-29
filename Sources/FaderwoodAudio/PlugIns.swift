@@ -9,7 +9,13 @@ public final class RuntimeNode {
     private let keep: AnyObject?
     var zones: ZoneSet? { didSet { if let oldValue { retired.append(oldValue) } } }
     private var retired: [ZoneSet] = []     // voices may still be sounding from these
-    init(_ node: OpaquePointer, unit: AUAudioUnit? = nil, keep: AnyObject? = nil) { self.node = node; self.unit = unit; self.keep = keep }
+    /// Samples between sound going in and coming out, last time we asked.
+    private(set) var delay = 0
+    init(_ node: OpaquePointer, unit: AUAudioUnit? = nil, keep: AnyObject? = nil) { self.node = node; self.unit = unit; self.keep = keep; delay = unit == nil ? delay : measured }
+    init(_ node: OpaquePointer, delay: Int) { self.node = node; unit = nil; keep = nil; self.delay = delay }
+    private var measured: Int { guard let s = unit?.latency, s.isFinite, s > 0 else { return 0 }; return Int((min(s, 10) * sampleRate).rounded()) }
+    /// Plug-ins may change their delay with their settings. True when it is different now.
+    func refreshDelay() -> Bool { guard unit != nil else { return false }; let m = measured; defer { delay = m }; return m != delay }
     deinit { ov_node_destroy(node) }
 
     var state: Data? {

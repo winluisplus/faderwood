@@ -61,9 +61,10 @@ private struct Status: View {
             if studio.isSaving { ProgressView().controlSize(.small).help("Processing the recording") }
             VStack(alignment: .trailing, spacing: 2) {
                 HStack(spacing: 4) { Circle().fill((studio.controllers.isEmpty ? Theme.faint : Theme.play).ui).frame(width: 6, height: 6); Text(studio.controllers.first ?? "No controller").lineLimit(1) }.help(studio.controllers.isEmpty ? "Connect a MIDI controller; it works as soon as it’s plugged in" : studio.controllers.joined(separator: ", "))
-                Text("CPU \(Int(min(live.load, 9.99) * 100))%").foregroundStyle((live.load > 0.8 ? Theme.record : Theme.secondary).ui).monospacedDigit()
+                Text("CPU \(Int(min(live.load, 9.99) * 100))%" + (studio.engine.plugInDelay >= 240 ? "  Delay \(milliseconds(studio.engine.plugInDelay))" : "")).foregroundStyle((live.load > 0.8 ? Theme.record : Theme.secondary).ui).monospacedDigit().lineLimit(1)
+                    .help(studio.engine.plugInDelay >= 240 ? "Plug-ins delay the mix by \(milliseconds(studio.engine.plugInDelay)). Tracks, recordings and exports are kept in time." : "How hard the audio engine is working")
             }.font(Theme.caption).foregroundStyle(Theme.secondary.ui)
-        }.frame(width: 118, alignment: .trailing)
+        }.frame(width: 142, alignment: .trailing)
     }
 }
 
@@ -124,6 +125,7 @@ struct TrackHeader: View {
     }
     private func rename() { if let n = name?.trimmingCharacters(in: .whitespaces), !n.isEmpty { studio.edit("Rename Track") { $0.withChannel(track.id) { $0.name = n } } }; name = nil }
 }
+func milliseconds(_ frames: Int) -> String { let ms = Double(frames) / sampleRate * 1000; return ms < 10 ? String(format: "%.1f ms", ms) : "\(Int(ms.rounded())) ms" }
 func panText(_ p: Double) -> String { abs(p) < 0.01 ? "C" : p < 0 ? "L\(Int(-p * 100))" : "R\(Int(p * 100))" }
 
 struct TrackArea: View {
@@ -231,7 +233,7 @@ struct EffectSlots: View {
                     let bad = studio.engine.failures[e.id]
                     Button { if e.kind == .audioUnit, bad == nil { PlugInWindows.show(studio, e.id, e.title) } else { open = e.id } } label: {
                         HStack(spacing: 3) { if bad != nil { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning.ui) }; Text(e.title).lineLimit(1) }.font(Theme.caption).foregroundStyle((e.bypassed ? Theme.faint : Theme.text).ui).frame(maxWidth: .infinity).frame(height: 19).background(RoundedRectangle(cornerRadius: 3).fill((e.bypassed ? Theme.well : Theme.control).ui))
-                    }.buttonStyle(.plain).help(bad ?? e.title)
+                    }.buttonStyle(.plain).help(bad ?? e.title + (studio.engine.delay(of: e.id) > 0 ? ". Adds \(milliseconds(studio.engine.delay(of: e.id))) of delay, which other tracks make up for." : ""))
                     .popover(isPresented: Binding(get: { open == e.id }, set: { if !$0 { open = nil } }), arrowEdge: .trailing) { EffectEditor(track: track.id, effect: e).environmentObject(studio).padding(Theme.pad) }
                     .contextMenu {
                         Button(e.bypassed ? "Turn On" : "Bypass") { change("Bypass") { $0.bypassed.toggle() } on: { $0.id == e.id } }

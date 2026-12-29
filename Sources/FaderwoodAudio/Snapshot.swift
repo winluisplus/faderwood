@@ -2,6 +2,27 @@ import Foundation
 import FaderwoodCore
 import FaderwoodDSP
 
+final class DelayLine: @unchecked Sendable {     // only the audio thread touches its contents
+    let raw: OpaquePointer = ov_delay_create()
+    deinit { ov_delay_destroy(raw) }
+}
+
+/// Where sound has to wait so that everything reaches the output together.
+struct DelayPlan: Equatable {
+    var tracks: [UUID: Int] = [:]          // through each channel's own plug-ins
+    var slowestTrack = 0, slowestBus = 0, master = 0
+    var total: Int { slowestTrack + slowestBus + master }
+
+    init() {}
+    init(_ p: Project, nodes: [UUID: RuntimeNode]) {
+        func through(_ t: Track) -> Int {
+            min((t.instrument.flatMap { nodes[$0.id]?.delay } ?? 0) + t.effects.prefix(Int(OV_MAX_FX)).reduce(0) { $0 + ($1.bypassed ? 0 : nodes[$1.id]?.delay ?? 0) }, Int(OV_MAX_DELAY) / 3)
+        }
+        for t in p.channels { tracks[t.id] = through(t) }
+        slowestTrack = p.tracks.map { tracks[$0.id]! }.max() ?? 0; slowestBus = p.buses.map { tracks[$0.id]! }.max() ?? 0; master = tracks[p.master.id]!
+    }
+}
+
 /// Owns one immutable picture of the project in the form the engine reads, and everything it points to.
 final class SnapshotBox {
     let raw: UnsafeMutablePointer<OvSnapshot>
@@ -17,7 +38,7 @@ final class SnapshotBox {
 
     struct Options { var metronome = true, monitoring = true, cycle = true, audibleOnly: UUID? }
 
-    init(_ p: Project, slots: [UUID: Int], nodes: [UUID: RuntimeNode], audio: (AudioContent) -> AudioSource?, options: Options = Options()) {
+    init(_ p: Project, slots: [UUID: Int], nodes: [UUID: RuntimeNode], audio: (AudioContent) -> AudioSource?, delays: DelayPlan, line: (String, Int) -> DelayLine?, options: Options = Options()) {
         raw = .allocate(capacity: 1); raw.initialize(to: OvSnapshot())
         var tracks: [OvTrack] = []
         let quarter = sampleRate * 60 / p.tempo
@@ -29,6 +50,14 @@ final class SnapshotBox {
             o.volume = Float(t.volume); o.pan = Float(t.pan); o.sends = (Float(t.sendA), Float(t.sendB))
             o.audible = p.isAudible(t) && (options.audibleOnly == nil || options.audibleOnly == t.id || !p.tracks.contains { $0.id == t.id }) ? 1 : 0
             o.monitor = t.kind == .audio && t.monitoring && options.monitoring ? 1 : 0
+
+            let own = delays.tracks[t.id] ?? 0
+            switch t.kind {
+            case .bus: o.wait = Int32(delays.slowestBus - own); o.lag = Int32(delays.slowestTrack + delays.slowestBus)
+            case .master: o.lag = Int32(delays.total)
+            default: o.wait = Int32(delays.slowestTrack - own); o.lag = Int32(delays.slowestTrack)
+            }
+            if t.kind == .audio || t.kind == .bus, let d = line(t.id.uuidString, Int(o.wait)) { keep.append(d); o.line = d.raw }
 
             if let i = t.instrument, let n = nodes[i.id] {
                 keep.append(n); o.instrument = slotFor(n, i.values)
@@ -75,6 +104,9 @@ final class SnapshotBox {
             o.volumeCurve = curve(.volume); o.panCurve = curve(.pan); o.sendCurves = (curve(.sendA), curve(.sendB))
             tracks.append(o)
         }
+        raw.pointee.directWait = Int32(delays.slowestBus); raw.pointee.clickWait = Int32(delays.total)
+        if let d = line("direct", delays.slowestBus) { keep.append(d); raw.pointee.directLine = d.raw }
+        if let d = line("click", delays.total) { keep.append(d); raw.pointee.clickLine = d.raw }
         raw.pointee.tracks = store(tracks); raw.pointee.trackCount = Int32(tracks.count)
         raw.pointee.cycleStart = p.samples(p.cycle.start); raw.pointee.cycleEnd = p.samples(p.cycle.end)
         raw.pointee.cycleOn = p.cycle.on && options.cycle ? 1 : 0

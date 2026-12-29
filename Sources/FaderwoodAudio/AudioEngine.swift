@@ -19,6 +19,7 @@ import FaderwoodDSP
     /// Problems by instrument or effect id, for the UI to show in place.
     public private(set) var failures: [UUID: String] = [:]
     private var project = Project()
+    private var delays = DelayPlan(), lines: [String: DelayLine] = [:], playedFrom: Int64 = 0, countIn: Int64 = 0
     private var audioFolder: URL?
     private let library: SoundLibrary
     /// Called while the old clock is still valid, so a running take can be finished properly.
@@ -63,7 +64,7 @@ import FaderwoodDSP
                 guard let self, !self.exporting else { return }
                 // The device changed or disappeared: stop at the current position and carry on with whatever is there now.
                 self.onOutputChange?()
-                let at = self.position; ov_stop(self.raw); self.start(outputUID: self.chosenOutput); ov_seek(self.raw, at); self.onChange?()
+                let at = self.position; ov_stop(self.raw); self.start(outputUID: self.chosenOutput); self.playedFrom = at; self.countIn = 0; ov_seek(self.raw, at); self.onChange?()
             }
         }
     }
@@ -80,10 +81,11 @@ import FaderwoodDSP
     // MARK: Transport
 
     public func play(from tick: Int, countInBars: Int = 0) {
-        ov_play(raw, project.samples(tick), project.samples(countInBars * project.ticksPerBar))
+        playedFrom = project.samples(tick); countIn = project.samples(countInBars * project.ticksPerBar)
+        ov_play(raw, playedFrom, countIn)
     }
     public func stop() { ov_stop(raw) }
-    public func seek(_ tick: Int) { ov_seek(raw, project.samples(tick)) }
+    public func seek(_ tick: Int) { playedFrom = project.samples(tick); countIn = 0; ov_seek(raw, playedFrom) }
     public func panic() { ov_panic(raw) }
 
     /// Samples since play that the listener is hearing at a host time. Negative during a count-in.
@@ -91,15 +93,18 @@ import FaderwoodDSP
         let c = ov_clock(raw)
         return c.elapsed + Int64((seconds(from: c.hostTime, to: host) - latency) * sampleRate)
     }
-    public func elapsedNow(at host: UInt64) -> Int64 { elapsed(at: host, latency: outputLatency) }
-    public var listeningLatency: Double { outputLatency }
+    public func elapsedNow(at host: UInt64) -> Int64 { elapsed(at: host, latency: listeningLatency) }
+    /// Seconds between the engine playing something and the listener hearing it.
+    public var listeningLatency: Double { outputLatency + Double(delays.total) / sampleRate }
     public var clock: OvClock { ov_clock(raw) }
     /// Where the listener is on the timeline right now, in samples.
     public var position: Int64 {
         let c = ov_clock(raw)
         guard c.playing != 0 else { return c.position }
-        var p = c.position + Int64(max(-0.2, min(seconds(from: c.hostTime, to: mach_absolute_time()) - outputLatency, 0.2)) * sampleRate)
+        var p = c.position + Int64(max(-0.2, min(seconds(from: c.hostTime, to: mach_absolute_time()) - outputLatency, 0.2)) * sampleRate) - Int64(delays.total)
         let a = project.samples(project.cycle.start), b = project.samples(project.cycle.end)
+        let round = project.cycle.on && b > a && c.position < b && c.elapsed > c.position - playedFrom     // the cycle has come round at least once
+        if round { while p < a { p += b - a } } else { p = max(p, playedFrom - countIn) }
         if project.cycle.on, c.position < b, p >= b { p = a + (p - b) % max(b - a, 1) }
         return p
     }
@@ -202,7 +207,27 @@ import FaderwoodDSP
         for id in nodes.keys where !wanted.contains(id) { nodes[id] = nil; loadedSource[id] = nil }
         for id in failures.keys where !wanted.contains(id) { failures[id] = nil }
         guard !exporting else { return }
-        publish(SnapshotBox(p, slots: slots, nodes: nodes, audio: heard))
+        publish(snapshot(p))
+    }
+
+    // MARK: Plug-in delay
+
+    /// Samples by which plug-ins hold back the whole mix.
+    public var plugInDelay: Int { delays.total }
+    /// Samples one effect or instrument adds.
+    public func delay(of id: UUID) -> Int { nodes[id]?.delay ?? 0 }
+    /// Asks every plug-in again, because some change their delay when a setting changes.
+    public func checkDelays() {
+        guard !exporting else { return }
+        if nodes.values.reduce(false, { $1.refreshDelay() || $0 }) { update(project); onChange?() }
+    }
+    private func snapshot(_ p: Project, _ options: SnapshotBox.Options = .init()) -> SnapshotBox {
+        delays = DelayPlan(p, nodes: nodes)
+        let live = Set(p.channels.map(\.id.uuidString) + ["direct", "click"]); lines = lines.filter { live.contains($0.key) }
+        return SnapshotBox(p, slots: slots, nodes: nodes, audio: heard, delays: delays, line: { name, wait in
+            if self.lines[name] == nil, wait > 0 { self.lines[name] = DelayLine() }
+            return self.lines[name]
+        }, options: options)
     }
     private func publish(_ box: SnapshotBox) {
         let owner = Unmanaged.passRetained(box).toOpaque()
@@ -214,7 +239,7 @@ import FaderwoodDSP
 
     /// Reads the next seconds of audio into memory so the audio thread never waits for the disk.
     public func prefetch() {
-        let now = position, ahead = Int64(sampleRate * 2)
+        let now = max(position, ov_clock(raw).position), ahead = Int64(sampleRate * 2)
         var jobs: [(AudioSource, Int64, Int64)] = []
         func want(_ from: Int64, _ to: Int64) {
             for t in project.tracks { for c in t.clips {
@@ -247,7 +272,7 @@ import FaderwoodDSP
     private func prepare(_ e: Effect) {
         guard nodes[e.id] == nil, !loading.contains(e.id), failures[e.id] == nil else { return }
         let types: [EffectKind: OvNodeType] = [.eq: OV_NODE_EQ, .compressor: OV_NODE_COMPRESSOR, .drive: OV_NODE_DRIVE, .chorus: OV_NODE_CHORUS, .delay: OV_NODE_DELAY, .reverb: OV_NODE_REVERB, .limiter: OV_NODE_LIMITER]
-        if let t = types[e.kind] { nodes[e.id] = RuntimeNode(ov_node_create(t)) } else if let r = e.audioUnit { load(e.id, r, e.state) }
+        if let t = types[e.kind] { nodes[e.id] = RuntimeNode(ov_node_create(t), delay: e.kind == .limiter ? Int(OV_LIMITER_DELAY) : 0) } else if let r = e.audioUnit { load(e.id, r, e.state) }
     }
     private func load(_ id: UUID, _ ref: AudioUnitRef, _ state: Data?) {
         loading.insert(id)
@@ -315,19 +340,20 @@ import FaderwoodDSP
         ov_stop(raw); update(p); exporting = true
         output.stop()
         for n in nodes.values { n.unit?.isRenderingOffline = true }
-        publish(SnapshotBox(p, slots: slots, nodes: nodes, audio: heard, options: .init(metronome: false, monitoring: false, cycle: false, audibleOnly: only)))
-        let start = p.samples(from), length = p.samples(to) - start
+        for n in nodes.values { _ = n.refreshDelay() }     // some take longer when rendering offline
+        publish(snapshot(p, .init(metronome: false, monitoring: false, cycle: false, audibleOnly: only)))
+        let start = p.samples(from), length = p.samples(to) - start, late = delays.total
         let raw = UncheckedPointer(raw)
-        let result = await Task.detached(priority: .userInitiated) { Result { try Self.render(raw.pointer, start: start, length: length, format: format, url: url, progress: progress) } }.value
+        let result = await Task.detached(priority: .userInitiated) { Result { try Self.render(raw.pointer, start: start, length: length, late: late, format: format, url: url, progress: progress) } }.value
         ov_reset(self.raw)
-        for n in nodes.values { n.unit?.isRenderingOffline = false }
+        for n in nodes.values { n.unit?.isRenderingOffline = false; _ = n.refreshDelay() }
         exporting = false; start_(); update(project)
         try result.get()
     }
     private func start_() { start(outputUID: chosenOutput) }
     private struct UncheckedPointer: @unchecked Sendable { let pointer: OpaquePointer; init(_ p: OpaquePointer) { pointer = p } }
 
-    nonisolated static func render(_ raw: OpaquePointer, start: Int64, length: Int64, format: ExportFormat, url: URL, progress: @Sendable (Double) -> Void) throws {
+    nonisolated static func render(_ raw: OpaquePointer, start: Int64, length: Int64, late: Int = 0, format: ExportFormat, url: URL, progress: @Sendable (Double) -> Void) throws {
         ov_reset(raw)
         ov_play(raw, start, 0)
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
@@ -335,17 +361,18 @@ import FaderwoodDSP
         let writer = try WavWriter(temp, rate: sampleRate, channels: 2, format: format == .wav16 ? .int16 : format == .wav24 ? .int24 : .float32)
         let n = 512
         var l = [Float](repeating: 0, count: n), r = l, both = [Float](repeating: 0, count: n * 2)
-        var at: Int64 = 0, quiet = 0
+        var at: Int64 = 0, quiet = 0, blocks = 0, skip = late      // the first samples are only plug-ins filling up
         // After the end, keep going until the reverb has died away (at most fifteen seconds).
         while at < length || (quiet < 48_000 / 4 && at < length + 48_000 * 15) {
             try Task.checkCancellation()
             ov_render(raw, &l, &r, Int32(n), 0)
             var top: Float = 0
-            for i in 0..<n { both[i * 2] = l[i]; both[i * 2 + 1] = r[i]; top = max(top, abs(l[i]), abs(r[i])) }
-            quiet = top < 0.0001 ? quiet + n : 0
-            try both.withUnsafeBufferPointer { try writer.write($0) }
-            at += Int64(n)
-            if at % (512 * 64) == 0 { progress(min(Double(at) / Double(length), 1)) }
+            let from = min(skip, n); skip -= from; guard from < n else { continue }
+            for i in from..<n { both[i * 2] = l[i]; both[i * 2 + 1] = r[i]; top = max(top, abs(l[i]), abs(r[i])) }
+            quiet = top < 0.0001 ? quiet + n - from : 0
+            try both.withUnsafeBufferPointer { try writer.write(UnsafeBufferPointer(rebasing: $0[(from * 2)...])) }
+            at += Int64(n - from); blocks += 1
+            if blocks % 64 == 0 { progress(min(Double(at) / Double(length), 1)) }
         }
         try writer.close()
         if format == .m4a {

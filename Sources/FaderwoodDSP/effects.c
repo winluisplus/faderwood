@@ -152,7 +152,7 @@ static void Reverb_process(ARGS) {
 }
 
 // Limiter: ceiling dB, release ms, input gain dB. 64-sample look-ahead.
-#define AHEAD 64
+#define AHEAD OV_LIMITER_DELAY
 typedef struct { OvNode base; float buf[2][AHEAD], need[AHEAD], gain; int w; } Limiter;
 RESET(Limiter)
 static void Limiter_process(ARGS) {

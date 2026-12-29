@@ -9,12 +9,21 @@
 #define ACTIVE 128
 #define EVENTS 512
 #define MONITOR 16384
+#define WAITING 4096
+#define JUMPS 1024
+#define LINE 131072
 
 typedef enum { CMD_PLAY, CMD_STOP, CMD_SEEK, CMD_MIDI, CMD_PANIC } CommandType;
 typedef struct { CommandType type; int64_t a, b; int32_t slot; uint8_t m[3]; } Command;
 typedef struct { int64_t end; uint8_t pitch; uint8_t on; } ActiveNote;
 
+typedef struct { int64_t due; uint8_t m[3]; } WaitingEvent;
+/// Where the transport was: it moves on from `position` at engine time `time` until the next jump.
+typedef struct { int64_t time, position; int playing; } Jump;
+struct OvDelay { float b[2][LINE]; uint32_t w; int32_t wait; };      // wait -1: just emptied, nothing to fade from
+
 typedef struct {
+    WaitingEvent waiting[WAITING]; uint32_t in, out; int64_t lastDue;
     ActiveNote active[ACTIVE];
     float left, right, sends[2];
     int primed;
@@ -44,7 +53,8 @@ struct OvEngine {
     float monitor[2][MONITOR]; _Atomic uint64_t monitorWrite; double monitorRead; _Atomic double monitorRatio;
     float monitorBlock[2][OV_BLOCK];
 
-    float buses[2][2][OV_BLOCK], master[2][OV_BLOCK];
+    float buses[2][2][OV_BLOCK], direct[2][OV_BLOCK], master[2][OV_BLOCK];
+    Jump jumps[JUMPS]; uint32_t jumpCount;
     Command live[RING]; int liveCount;
 };
 
@@ -143,6 +153,34 @@ static void adopt(OvEngine *e) {
     e->current = s;
 }
 
+// MARK: plug-in delay
+
+OvDelay *ov_delay_create(void) { return calloc(1, sizeof(OvDelay)); }
+void ov_delay_destroy(OvDelay *d) { free(d); }
+static void hold(OvDelay *d, int32_t wait, float *l, float *r, int n) {
+    if (!d) return;
+    if (wait < 0) wait = 0;
+    if (wait > OV_MAX_DELAY) wait = OV_MAX_DELAY;
+    int32_t was = d->wait < 0 ? wait : d->wait; float *io[2] = { l, r };
+    for (int c = 0; c < 2; c++) for (int k = 0; k < n; k++) d->b[c][(d->w + k) & (LINE - 1)] = io[c][k];
+    for (int c = 0; c < 2; c++) for (int k = 0; k < n; k++) {
+        float x = d->b[c][(d->w + k - wait) & (LINE - 1)];
+        if (was != wait) { float y = d->b[c][(d->w + k - was) & (LINE - 1)], f = (float)(k + 1) / n; x = y + (x - y) * f; }
+        io[c][k] = x;
+    }
+    d->w += n; d->wait = wait;
+}
+static void empty(OvDelay *d) { if (d) { memset(d, 0, sizeof *d); d->wait = -1; } }
+static void jumped(OvEngine *e) { e->jumps[e->jumpCount++ % JUMPS] = (Jump){ e->time, e->position, e->playing }; }
+/// The timeline position whose sound arrives at engine time `t`.
+static int64_t position_at(const OvEngine *e, int64_t t) {
+    if (!e->jumpCount) return e->position + (e->playing ? t - e->time : 0);
+    uint32_t oldest = e->jumpCount > JUMPS ? e->jumpCount - JUMPS : 0, i = e->jumpCount - 1;
+    while (i > oldest && e->jumps[i % JUMPS].time >= t) i--;
+    const Jump *j = &e->jumps[i % JUMPS];
+    return j->position + (j->playing && t > j->time ? t - j->time : 0);
+}
+
 static void begin(OvEngine *e, int64_t position, int64_t countIn) {
     e->position = position - countIn; e->gate = position; e->elapsed = -countIn;
     e->startFade = 1; e->releaseAll = 1; e->clickLevel = 0;
@@ -154,9 +192,9 @@ static void commands(OvEngine *e) {
     for (; t != h; t++) {
         Command c = e->ring[t % RING];
         switch (c.type) {
-            case CMD_PLAY: begin(e, c.a, c.b); e->playing = 1; e->stopping = 0; break;
+            case CMD_PLAY: begin(e, c.a, c.b); e->playing = 1; e->stopping = 0; jumped(e); break;
             case CMD_STOP: if (e->playing) e->stopping = 1; break;
-            case CMD_SEEK: begin(e, c.a, 0); break;
+            case CMD_SEEK: begin(e, c.a, 0); jumped(e); break;
             case CMD_PANIC: e->releaseAll = 2; break;
             case CMD_MIDI: e->live[e->liveCount++] = c; break;
         }
@@ -183,16 +221,12 @@ static void emit(EventList *l, int offset, uint8_t s, uint8_t a, uint8_t b) {
     l->e[i] = (OvEvent){ offset, s, a, b };
 }
 
+/// Events the project's clips make in this block.
 static void gather(OvEngine *e, const OvTrack *t, EventList *out, int n, int content) {
     SlotState *st = &e->slots[t->slot];
     out->count = 0;
     if (e->releaseAll) {
         for (int i = 0; i < ACTIVE; i++) if (st->active[i].on) { emit(out, 0, 0x80, st->active[i].pitch, 0); st->active[i].on = 0; }
-        if (e->releaseAll == 2) emit(out, 0, 0xB0, 123, 0);
-    }
-    for (int i = 0; i < e->liveCount; i++) {
-        Command *c = &e->live[i];
-        if (c->slot < 0 || c->slot == t->slot) emit(out, 0, c->m[0], c->m[1], c->m[2]);
     }
     if (!e->playing) return;
     int64_t p = e->position;
@@ -218,6 +252,32 @@ static void gather(OvEngine *e, const OvTrack *t, EventList *out, int n, int con
         emit(out, offset, 0x90, k->pitch, k->velocity);
         if (end < p + n) emit(out, (int)(end - p), 0x80, k->pitch, 0);
         else st->active[freeSlot] = (ActiveNote){ end, k->pitch, 1 };
+    }
+}
+
+/// What the instrument hears now: live playing at once, clips after their wait.
+static void listen(OvEngine *e, const OvTrack *t, EventList *out, int n, int content) {
+    SlotState *st = &e->slots[t->slot];
+    EventList made; gather(e, t, &made, n, content);
+    out->count = 0;
+    if (e->releaseAll == 2) {       // panic: nothing on its way may still arrive
+        while (st->out != st->in) { WaitingEvent *w = &st->waiting[st->out++ % WAITING]; if ((w->m[0] & 0xF0) == 0x80) emit(out, 0, w->m[0], w->m[1], w->m[2]); }
+        emit(out, 0, 0xB0, 123, 0);
+    }
+    for (int i = 0; i < made.count; i++) {
+        int on = (made.e[i].status & 0xF0) == 0x90; uint32_t used = st->in - st->out;
+        if (used >= WAITING || (on && used > WAITING / 2)) continue;       // full: leave out notes, never their ends
+        // A shorter wait never lets a note's end overtake its start.
+        int64_t due = e->time + made.e[i].offset + t->wait; if (due < st->lastDue) due = st->lastDue;
+        st->lastDue = due; st->waiting[st->in++ % WAITING] = (WaitingEvent){ due, { made.e[i].status, made.e[i].data1, made.e[i].data2 } };
+    }
+    for (int i = 0; i < e->liveCount; i++) {
+        Command *c = &e->live[i];
+        if (c->slot < 0 || c->slot == t->slot) emit(out, 0, c->m[0], c->m[1], c->m[2]);
+    }
+    while (st->out != st->in && out->count < EVENTS) {
+        WaitingEvent *w = &st->waiting[st->out % WAITING]; if (w->due >= e->time + n) break;
+        emit(out, w->due > e->time ? (int)(w->due - e->time) : 0, w->m[0], w->m[1], w->m[2]); st->out++;
     }
 }
 
@@ -290,11 +350,11 @@ static void block(OvEngine *e, float *outL, float *outR, int n) {
     const OvSnapshot *s = e->current;
     memset(outL, 0, n * 4); memset(outR, 0, n * 4);
     if (!s) return;
-    memset(e->buses, 0, sizeof e->buses); memset(e->master, 0, sizeof e->master);
+    memset(e->buses, 0, sizeof e->buses); memset(e->master, 0, sizeof e->master); memset(e->direct, 0, sizeof e->direct);
     int content = e->playing && e->position >= e->gate;
     OvContext ctx = { s->samplesPerBeat, e->time, e->playing, e->position };
     read_monitor(e, n);
-    int bus = 0;
+    int bus = 0, joined = 0;
     EventList events;
 
     for (int i = 0; i < s->trackCount; i++) {
@@ -303,14 +363,18 @@ static void block(OvEngine *e, float *outL, float *outR, int n) {
         float L[OV_BLOCK] = { 0 }, R[OV_BLOCK] = { 0 };
 
         if (t->kind == OV_TRACK_INSTRUMENT) {
-            gather(e, t, &events, n, content);
+            listen(e, t, &events, n, content);
             if (t->instrument.node) t->instrument.node->process(t->instrument.node, &t->instrument, &ctx, events.e, events.count, L, R, n);
         } else if (t->kind == OV_TRACK_AUDIO) {
             if (content) regions(e, t, L, R, n);
+            hold(t->line, t->wait, L, R, n);
             if (t->monitor) for (int k = 0; k < n; k++) { L[k] += e->monitorBlock[0][k]; R[k] += e->monitorBlock[1][k]; }
         } else if (t->kind == OV_TRACK_BUS) {
             memcpy(L, e->buses[bus & 1][0], n * 4); memcpy(R, e->buses[bus & 1][1], n * 4); bus++;
         } else {
+            if (!joined) hold(s->directLine, s->directWait, e->direct[0], e->direct[1], n);
+            joined = 1;
+            for (int k = 0; k < n; k++) { e->master[0][k] += e->direct[0][k]; e->master[1][k] += e->direct[1][k]; }
             memcpy(L, e->master[0], n * 4); memcpy(R, e->master[1], n * 4);
         }
 
@@ -318,8 +382,9 @@ static void block(OvEngine *e, float *outL, float *outR, int n) {
             if (t->fx[f].node && !t->fx[f].bypass)
                 t->fx[f].node->process(t->fx[f].node, &t->fx[f], &ctx, NULL, 0, L, R, n);
 
+        if (t->kind == OV_TRACK_BUS) hold(t->line, t->wait, L, R, n);
         // Gains are evaluated at the end of the block and ramped across it.
-        int64_t at = e->position + (e->playing ? n : 0);
+        int64_t at = position_at(e, e->time + n - t->lag);
         float g = t->audible ? ov_fader_gain(curve(&t->volumeCurve, t->volume, at)) : 0;
         float pan = ov_clamp(curve(&t->panCurve, t->pan, at), -1, 1);
         float angle = (pan + 1) * 0.78539816f;
@@ -331,8 +396,8 @@ static void block(OvEngine *e, float *outL, float *outR, int n) {
         if (!st->primed) { st->left = gl; st->right = gr; st->sends[0] = gs[0]; st->sends[1] = gs[1]; st->primed = 1; }
         float dl = (gl - st->left) / n, dr = (gr - st->right) / n;
         float peakL = 0, peakR = 0;
-        float *toL = t->kind == OV_TRACK_MASTER ? outL : e->master[0];
-        float *toR = t->kind == OV_TRACK_MASTER ? outR : e->master[1];
+        float *toL = t->kind == OV_TRACK_MASTER ? outL : t->kind == OV_TRACK_BUS ? e->master[0] : e->direct[0];
+        float *toR = t->kind == OV_TRACK_MASTER ? outR : t->kind == OV_TRACK_BUS ? e->master[1] : e->direct[1];
         for (int k = 0; k < n; k++) {
             float a = L[k] * (st->left + dl * (k + 1)), b = R[k] * (st->right + dr * (k + 1));
             if (!isfinite(a) || !isfinite(b)) a = b = 0;
@@ -353,7 +418,9 @@ static void block(OvEngine *e, float *outL, float *outR, int n) {
         }
         raise_peak(&e->peaks[t->slot][0], peakL); raise_peak(&e->peaks[t->slot][1], peakR);
     }
-    metronome(e, s, outL, outR, n);
+    float clickL[OV_BLOCK] = { 0 }, clickR[OV_BLOCK] = { 0 };
+    metronome(e, s, clickL, clickR, n); hold(s->clickLine, s->clickWait, clickL, clickR, n);
+    for (int k = 0; k < n; k++) { outL[k] += clickL[k]; outR[k] += clickR[k]; }
     e->releaseAll = 0; e->startFade = 0; e->liveCount = 0;
 }
 
@@ -390,9 +457,9 @@ void ov_render(OvEngine *e, float *left, float *right, int32_t frames, uint64_t 
         done += n; e->time += n;
         if (e->playing) {
             e->position += n; e->elapsed += n;
-            if (e->stopping) { e->playing = e->stopping = 0; e->releaseAll = 1; }
+            if (e->stopping) { e->playing = e->stopping = 0; e->releaseAll = 1; jumped(e); }
             else if (cycling && e->position == s->cycleEnd) {
-                e->position = e->gate = s->cycleStart; e->startFade = 1; e->releaseAll = 1;
+                e->position = e->gate = s->cycleStart; e->startFade = 1; e->releaseAll = 1; jumped(e);
             }
         }
     }
@@ -405,9 +472,11 @@ void ov_render(OvEngine *e, float *left, float *right, int32_t frames, uint64_t 
 void ov_reset(OvEngine *e) {
     adopt(e); commands(e);
     e->playing = e->stopping = e->liveCount = 0; e->clickLevel = 0;
-    memset(e->slots, 0, sizeof e->slots);
+    memset(e->slots, 0, sizeof e->slots); e->jumpCount = 0; jumped(e);
+    if (e->current) { empty(e->current->directLine); empty(e->current->clickLine); }
     if (e->current) for (int i = 0; i < e->current->trackCount; i++) {
         const OvTrack *t = &e->current->tracks[i];
+        empty(t->line);
         if (t->instrument.node) t->instrument.node->reset(t->instrument.node);
         for (int f = 0; f < t->fxCount; f++) if (t->fx[f].node) t->fx[f].node->reset(t->fx[f].node);
     }
