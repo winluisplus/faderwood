@@ -32,8 +32,8 @@ typedef struct { const float *f32; const int16_t *i16; int32_t channels; int64_t
 typedef struct { int64_t start, length; uint8_t pitch, velocity; } OvNote;
 /// `into` is where the region begins inside its clip, which is `whole` long; fadeIn and fadeOut belong to the clip, the seams to the region.
 typedef struct { int64_t start, length, offset, fadeIn, fadeOut, into, whole, seamIn, seamOut; float gain; OvSource source; } OvRegion;
-/// One tempo and time signature, from sample `from` on. A bar line falls on `anchor`.
-typedef struct { int64_t from; double anchor, beat, quarter; int32_t beatsPerBar; } OvTempo;
+/// One tempo and time signature, from sample `from` on. A bar line falls on `anchor`, which is `quarters` quarter notes into the song.
+typedef struct { int64_t from; double anchor, beat, quarter, quarters; int32_t beatsPerBar, beatUnit; } OvTempo;
 typedef struct { int64_t position; float value; } OvPoint;
 typedef struct { const OvPoint *points; int32_t count; } OvCurve;
 
@@ -54,6 +54,7 @@ typedef struct {
     OvNode *node;
     float params[OV_PARAMS];
     int32_t bypass;
+    int32_t lag;                    // how far behind the transport the sound that reaches it is
     const OvZone *zones; int32_t zoneCount;
 } OvSlot;
 
@@ -76,6 +77,7 @@ typedef struct {
 typedef struct {
     const OvTrack *tracks; int32_t trackCount;
     int64_t cycleStart, cycleEnd; int32_t cycleOn;
+    double cycleStartQuarter, cycleEndQuarter;
     const OvTempo *tempos; int32_t tempoCount;       // sorted, at least one
     int32_t metronome; float metronomeLevel;
     int32_t directWait, clickWait; OvDelay *directLine, *clickLine;   // sound that passes the buses by, and the click
@@ -141,6 +143,7 @@ float ov_fader_gain(float position);
 void ov_prefetch(const OvSource *source, int64_t from, int64_t frames);
 
 #ifdef __OBJC__
-OvNode *ov_node_create_audio_unit(AUAudioUnit *unit);
+/// Tells the unit about the song, then gets it ready to play. NULL if it can't start.
+OvNode *ov_node_create_audio_unit(AUAudioUnit *unit, NSError **error);
 #endif
 #endif

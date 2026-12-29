@@ -7,6 +7,7 @@ typedef struct {
     BOOL instrument;
     float in[2][OV_BLOCK], out[2][OV_BLOCK];
     int64_t time;
+    OvPlace place; int32_t changed; int64_t expected;       // what the plug-in is told while it renders
 } Host;
 
 static AUAudioUnitStatus fill(Host *h, AUAudioFrameCount frames, AudioBufferList *io) {
@@ -18,7 +19,11 @@ static AUAudioUnitStatus fill(Host *h, AUAudioFrameCount frames, AudioBufferList
     return noErr;
 }
 static void process(OvNode *b, const OvSlot *slot, const OvContext *c, const OvEvent *ev, int count, float *L, float *R, int n) {
-    (void)slot; (void)c; Host *h = (Host *)b;
+    (void)slot; Host *h = (Host *)b;
+    if (c->place) {
+        h->changed = c->place->playing != h->place.playing || c->place->position != h->expected;
+        h->place = *c->place; h->expected = h->place.position + (h->place.playing ? n : 0);
+    }
     __unsafe_unretained AUScheduleMIDIEventBlock midi = (__bridge AUScheduleMIDIEventBlock)h->midi;
     __unsafe_unretained AURenderBlock render = (__bridge AURenderBlock)h->render;
     if (midi) for (int i = 0; i < count; i++) {
@@ -38,12 +43,37 @@ static void process(OvNode *b, const OvSlot *slot, const OvContext *c, const OvE
 static void reset(OvNode *b) { [(__bridge AUAudioUnit *)((Host *)b)->unit reset]; }
 static void destroy(OvNode *b) {
     Host *h = (Host *)b;
-    [(__bridge AUAudioUnit *)h->unit deallocateRenderResources];
+    AUAudioUnit *unit = (__bridge AUAudioUnit *)h->unit;
+    [unit deallocateRenderResources]; unit.musicalContextBlock = nil; unit.transportStateBlock = nil;
     if (h->midi) CFRelease(h->midi);
     CFRelease(h->render); CFRelease(h->pull); CFRelease(h->unit); free(h);
 }
-OvNode *ov_node_create_audio_unit(AUAudioUnit *unit) {
+/// Plug-ins may look only once, when they get ready to play, so this comes first.
+static void inform(Host *h, AUAudioUnit *unit) {
+    h->place = (OvPlace){ .bpm = 120, .numerator = 4, .denominator = 4 };
+    unit.musicalContextBlock = ^BOOL(double *tempo, double *numerator, NSInteger *denominator, double *beat, NSInteger *toNext, double *downbeat) {
+        const OvPlace *p = &h->place;
+        if (tempo) *tempo = p->bpm;
+        if (numerator) *numerator = p->numerator;
+        if (denominator) *denominator = p->denominator;
+        if (beat) *beat = p->beat;
+        if (toNext) *toNext = p->toNextBeat;
+        if (downbeat) *downbeat = p->downbeat;
+        return YES;
+    };
+    unit.transportStateBlock = ^BOOL(AUHostTransportStateFlags *flags, double *sample, double *cycleStart, double *cycleEnd) {
+        const OvPlace *p = &h->place;
+        if (flags) *flags = (h->changed ? AUHostTransportStateChanged : 0) | (p->playing ? AUHostTransportStateMoving : 0) | (p->cycling ? AUHostTransportStateCycling : 0);
+        if (sample) *sample = p->position;
+        if (cycleStart) *cycleStart = p->cycleStart;
+        if (cycleEnd) *cycleEnd = p->cycleEnd;
+        return YES;
+    };
+}
+OvNode *ov_node_create_audio_unit(AUAudioUnit *unit, NSError **error) {
     Host *h = calloc(1, sizeof *h);
+    inform(h, unit);
+    if (![unit allocateRenderResourcesAndReturnError:error]) { unit.musicalContextBlock = nil; unit.transportStateBlock = nil; free(h); return NULL; }
     h->base = (OvNode){ OV_NODE_AUDIO_UNIT, process, reset, destroy };
     h->unit = CFBridgingRetain(unit);
     h->render = CFBridgingRetain([unit.renderBlock copy]);

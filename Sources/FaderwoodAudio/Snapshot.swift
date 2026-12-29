@@ -51,6 +51,8 @@ final class SnapshotBox {
             o.monitor = t.kind == .audio && t.monitoring && options.monitoring ? 1 : 0
 
             let own = delays.tracks[t.id] ?? 0
+            // How late the sound is when it reaches the first plug-in, and then each one after it.
+            var late = t.kind == .bus ? delays.slowestTrack : t.kind == .master ? delays.slowestTrack + delays.slowestBus : delays.slowestTrack - own
             switch t.kind {
             case .bus: o.wait = Int32(delays.slowestBus - own); o.lag = Int32(delays.slowestTrack + delays.slowestBus)
             case .master: o.lag = Int32(delays.total)
@@ -59,13 +61,13 @@ final class SnapshotBox {
             if t.kind == .audio || t.kind == .bus, let d = line(t.id.uuidString, Int(o.wait)) { keep.append(d); o.line = d.raw }
 
             if let i = t.instrument, let n = nodes[i.id] {
-                keep.append(n); o.instrument = slotFor(n, i.values)
+                keep.append(n); o.instrument = slotFor(n, i.values); o.instrument.lag = Int32(late); late += n.delay
                 if let z = n.zones { keep.append(z); o.instrument.zones = UnsafePointer(z.zones.baseAddress); o.instrument.zoneCount = Int32(z.count) }
             }
             var fx: [OvSlot] = []
             for e in t.effects.prefix(Int(OV_MAX_FX)) {
                 guard let n = nodes[e.id] else { continue }
-                keep.append(n); var s = slotFor(n, e.values); s.bypass = e.bypassed ? 1 : 0; fx.append(s)
+                keep.append(n); var s = slotFor(n, e.values); s.bypass = e.bypassed ? 1 : 0; s.lag = Int32(late); if !e.bypassed { late += n.delay }; fx.append(s)
             }
             withUnsafeMutableBytes(of: &o.fx) { raw in for (i, s) in fx.enumerated() { raw.storeBytes(of: s, toByteOffset: i * MemoryLayout<OvSlot>.stride, as: OvSlot.self) } }
             o.fxCount = Int32(fx.count)
@@ -101,8 +103,9 @@ final class SnapshotBox {
         if let d = line("click", delays.total) { keep.append(d); raw.pointee.clickLine = d.raw }
         raw.pointee.tracks = store(tracks); raw.pointee.trackCount = Int32(tracks.count)
         raw.pointee.cycleStart = p.samples(p.cycle.start); raw.pointee.cycleEnd = p.samples(p.cycle.end)
+        raw.pointee.cycleStartQuarter = Double(p.cycle.start) / Double(ticksPerQuarter); raw.pointee.cycleEndQuarter = Double(p.cycle.end) / Double(ticksPerQuarter)
         raw.pointee.cycleOn = p.cycle.on && options.cycle ? 1 : 0
-        let tempos = p.tempoSections.map { OvTempo(from: $0.from, anchor: $0.anchor, beat: $0.beat, quarter: $0.quarter, beatsPerBar: Int32($0.beatsPerBar)) }
+        let tempos = p.tempoSections.map { OvTempo(from: $0.from, anchor: $0.anchor, beat: $0.beat, quarter: $0.quarter, quarters: $0.quarters, beatsPerBar: Int32($0.beatsPerBar), beatUnit: Int32($0.beatUnit)) }
         raw.pointee.tempos = store(tempos); raw.pointee.tempoCount = Int32(tempos.count)
         raw.pointee.metronome = p.metronome && options.metronome ? 1 : 0; raw.pointee.metronomeLevel = 0.35
     }

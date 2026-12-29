@@ -42,7 +42,12 @@ public enum PlugIns {
         guard unit.outputBusses.count > 0 else { throw AudioError.plugIn("It has no audio output.") }
         try unit.outputBusses[0].setFormat(f)
         if let state, let p = try? PropertyListSerialization.propertyList(from: state, format: nil) as? [String: Any] { unit.fullState = p }
-        try unit.allocateRenderResources()
+    }
+    /// Gets a prepared unit ready to play and wraps it for the engine.
+    private static func start(_ unit: AUAudioUnit) throws -> OpaquePointer {
+        var e: NSError?
+        guard let n = ov_node_create_audio_unit(unit, &e) else { throw e ?? AudioError.plugIn("It couldn’t start.") as Error }
+        return n
     }
     @MainActor static func load(_ ref: AudioUnitRef, state: Data?) async throws -> RuntimeNode {
         let d = AudioComponentDescription(componentType: ref.type, componentSubType: ref.subtype, componentManufacturer: ref.manufacturer, componentFlags: 0, componentFlagsMask: 0)
@@ -50,18 +55,18 @@ public enum PlugIns {
         do {
             let unit = try await AUAudioUnit.instantiate(with: d, options: [])
             try prepare(unit, state: state)
-            return RuntimeNode(ov_node_create_audio_unit(unit), unit: unit)
+            return RuntimeNode(try start(unit), unit: unit)
         } catch { throw AudioError.plugIn("“\(ref.name)” couldn’t be opened. \(error.localizedDescription)") }
     }
     /// Plays one program from a SoundFont or DLS bank through Apple's sampler.
     @MainActor static func soundBank(_ url: URL, program: Int, bank: Int) throws -> RuntimeNode {
-        let s = AVAudioUnitSampler()
+        let s = AVAudioUnitSampler(), node: OpaquePointer
         do {
             try s.loadSoundBankInstrument(at: url, program: UInt8(program), bankMSB: UInt8(bank == 128 ? kAUSampler_DefaultPercussionBankMSB : kAUSampler_DefaultMelodicBankMSB), bankLSB: 0)
-            try prepare(s.auAudioUnit, state: nil)
+            try prepare(s.auAudioUnit, state: nil); node = try start(s.auAudioUnit)
             // Preparing changes the format, which can clear the loaded sound.
             try s.loadSoundBankInstrument(at: url, program: UInt8(program), bankMSB: UInt8(bank == 128 ? kAUSampler_DefaultPercussionBankMSB : kAUSampler_DefaultMelodicBankMSB), bankLSB: 0)
         } catch { throw AudioError.plugIn("The sound “\(url.lastPathComponent)” couldn’t be opened.") }
-        return RuntimeNode(ov_node_create_audio_unit(s.auAudioUnit), unit: s.auAudioUnit, keep: s)
+        return RuntimeNode(node, unit: s.auAudioUnit, keep: s)
     }
 }

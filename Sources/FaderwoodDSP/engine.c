@@ -19,7 +19,7 @@ typedef struct { int64_t end; uint8_t pitch; uint8_t on; } ActiveNote;
 
 typedef struct { int64_t due; uint8_t m[3]; } WaitingEvent;
 /// Where the transport was: it moves on from `position` at engine time `time` until the next jump.
-typedef struct { int64_t time, position; int playing; } Jump;
+typedef struct { int64_t time, position, gate; int playing; } Jump;
 struct OvDelay { float b[2][LINE]; uint32_t w; int32_t wait; };      // wait -1: just emptied, nothing to fade from
 
 typedef struct {
@@ -171,7 +171,7 @@ static void hold(OvDelay *d, int32_t wait, float *l, float *r, int n) {
     d->w += n; d->wait = wait;
 }
 static void empty(OvDelay *d) { if (d) { memset(d, 0, sizeof *d); d->wait = -1; } }
-static void jumped(OvEngine *e) { e->jumps[e->jumpCount++ % JUMPS] = (Jump){ e->time, e->position, e->playing }; }
+static void jumped(OvEngine *e) { e->jumps[e->jumpCount++ % JUMPS] = (Jump){ e->time, e->position, e->gate, e->playing }; }
 /// The timeline position whose sound arrives at engine time `t`.
 static int64_t position_at(const OvEngine *e, int64_t t) {
     if (!e->jumpCount) return e->position + (e->playing ? t - e->time : 0);
@@ -332,6 +332,31 @@ static const OvTempo *tempo_at(const OvSnapshot *s, int64_t p) {
     return &s->tempos[i];
 }
 
+/// What a plug-in is told: the place in the song of the sound it is about to get.
+static OvPlace place_at(const OvEngine *e, const OvSnapshot *s, int64_t time, int n) {
+    uint32_t oldest = e->jumpCount > JUMPS ? e->jumpCount - JUMPS : 0, i = e->jumpCount;
+    while (i > oldest && e->jumps[(i - 1) % JUMPS].time > time) i--;
+    // When the song starts partway through this block, count back from there so that its beats still line up.
+    if (i < e->jumpCount && e->jumps[i % JUMPS].playing && e->jumps[i % JUMPS].time < time + n && !(i > oldest && e->jumps[(i - 1) % JUMPS].playing)) i++;
+    int known = i > oldest; Jump j = e->jumpCount ? e->jumps[(known ? i - 1 : oldest) % JUMPS] : (Jump){ time, e->position, e->gate, 0 };
+    OvPlace p = { .playing = known && j.playing, .cycling = s->cycleOn && s->cycleEnd > s->cycleStart, .cycleStart = s->cycleStartQuarter, .cycleEnd = s->cycleEndQuarter };
+    p.position = j.position + (p.playing ? time - j.time : 0);
+    const OvTempo *t = tempo_at(s, p.position < j.gate ? j.gate : p.position);
+    // Samples are whole and beats are not: within half a sample of a beat means on it.
+    double beats = (p.position - t->anchor) / t->beat, near = rint(beats);
+    if (fabs(beats - near) * t->beat <= 0.5001) beats = near;
+    double quarter = 4.0 / t->beatUnit;
+    p.bpm = 60.0 * OV_SAMPLE_RATE / t->quarter; p.numerator = t->beatsPerBar; p.denominator = t->beatUnit;
+    p.beat = t->quarters + beats * quarter; p.downbeat = t->quarters + floor(beats / t->beatsPerBar) * t->beatsPerBar * quarter;
+    p.toNextBeat = (int32_t)lrint((ceil(p.beat) - p.beat) * t->quarter);
+    return p;
+}
+static void run(OvEngine *e, const OvSnapshot *s, const OvSlot *slot, OvContext ctx, const EventList *events, float *L, float *R, int n) {
+    OvPlace p;
+    if (slot->node->type == OV_NODE_AUDIO_UNIT) { p = place_at(e, s, e->time - slot->lag, n); ctx.place = &p; }
+    slot->node->process(slot->node, slot, &ctx, events ? events->e : NULL, events ? events->count : 0, L, R, n);
+}
+
 static void metronome(OvEngine *e, const OvSnapshot *s, float *l, float *r, int n) {
     int counting = e->position < e->gate;
     // A count-in runs at the tempo of the place it leads to.
@@ -362,7 +387,7 @@ static void block(OvEngine *e, float *outL, float *outR, int n) {
     if (!s) return;
     memset(e->buses, 0, sizeof e->buses); memset(e->master, 0, sizeof e->master); memset(e->direct, 0, sizeof e->direct);
     int content = e->playing && e->position >= e->gate;
-    OvContext ctx = { tempo_at(s, e->position < e->gate ? e->gate : e->position)->quarter, e->time, e->playing, e->position };
+    OvContext ctx = { tempo_at(s, e->position < e->gate ? e->gate : e->position)->quarter, e->time, e->playing, e->position, NULL };
     read_monitor(e, n);
     int bus = 0, joined = 0;
     EventList events;
@@ -374,7 +399,7 @@ static void block(OvEngine *e, float *outL, float *outR, int n) {
 
         if (t->kind == OV_TRACK_INSTRUMENT) {
             listen(e, t, &events, n, content);
-            if (t->instrument.node) t->instrument.node->process(t->instrument.node, &t->instrument, &ctx, events.e, events.count, L, R, n);
+            if (t->instrument.node) run(e, s, &t->instrument, ctx, &events, L, R, n);
         } else if (t->kind == OV_TRACK_AUDIO) {
             if (content) regions(e, t, L, R, n);
             hold(t->line, t->wait, L, R, n);
@@ -390,7 +415,7 @@ static void block(OvEngine *e, float *outL, float *outR, int n) {
 
         for (int f = 0; f < t->fxCount; f++)
             if (t->fx[f].node && !t->fx[f].bypass)
-                t->fx[f].node->process(t->fx[f].node, &t->fx[f], &ctx, NULL, 0, L, R, n);
+                run(e, s, &t->fx[f], ctx, NULL, L, R, n);
 
         if (t->kind == OV_TRACK_BUS) hold(t->line, t->wait, L, R, n);
         // Gains are evaluated at the end of the block and ramped across it.

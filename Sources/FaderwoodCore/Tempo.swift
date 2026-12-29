@@ -21,7 +21,8 @@ public struct Bar: Equatable, Sendable {
 public struct TempoSection: Equatable, Sendable {
     public var from: Int64          // sample where it begins
     public var anchor: Double       // where a bar line falls, counted back or forward at this tempo
-    public var beat: Double, quarter: Double, beatsPerBar: Int
+    public var quarters: Double     // how many quarter notes into the song that bar line is
+    public var beat: Double, quarter: Double, beatsPerBar: Int, beatUnit: Int
 }
 
 // MARK: Time
@@ -90,7 +91,7 @@ extension Project {
     public var tempoSections: [TempoSection] {
         Set([0] + tempoChanges.map(\.tick) + signatureChanges.map(\.tick)).sorted().map { t in
             let b = bar(at: t), per = samplesPerTick(at: t)
-            return TempoSection(from: samples(t), anchor: exactSamples(Double(t)) - Double(t - b.start) * per, beat: Double(b.beat) * per, quarter: Double(ticksPerQuarter) * per, beatsPerBar: b.beatsPerBar)
+            return TempoSection(from: samples(t), anchor: exactSamples(Double(t)) - Double(t - b.start) * per, quarters: Double(b.start) / Double(ticksPerQuarter), beat: Double(b.beat) * per, quarter: Double(ticksPerQuarter) * per, beatsPerBar: b.beatsPerBar, beatUnit: b.beatUnit)
         }
     }
 

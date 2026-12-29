@@ -43,7 +43,7 @@ bass, so you can see how a whole song is put together. [More about it](Examples/
 - Tempo and time signature changes anywhere in a song
 - EQ, compressor, drive, chorus, delay, reverb and limiter
 - A synth, four drum kits and the Mac's built-in instruments, with more as free downloads
-- Audio Unit instruments and effects, SFZ instruments and SoundFonts
+- Audio Unit instruments and effects that follow the song's tempo, SFZ instruments and SoundFonts
 - Plug-in delay compensation that keeps tracks in time without holding back what you play live
 - Autosave, recovery after a crash, and export to WAV or M4A, whole or track by track
 
