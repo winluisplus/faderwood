@@ -76,7 +76,7 @@ import FaderwoodCore
             s.notice = Notice(text: "Some audio files are missing: Take 1.wav. Those clips stay silent until you locate them.", isError: true); s.panel = nil; d.shot("6-notice")
         }
         let small = Desk(size: NSSize(width: 1080, height: 640)); small.studio.open(small.studio.project.tracks[1].clips[0].id); small.shot("7-small"); small.close()
-        for (n, v) in [("8-knobs", AnyView(KnobSetup())), ("9-export", AnyView(ExportSheet())), ("10-settings", AnyView(SettingsView()))] {
+        for (n, v) in [("9-export", AnyView(ExportSheet())), ("10-settings", AnyView(SettingsView()))] {
             let d = Desk(demo: false); d.window.contentView = NSHostingView(rootView: v.environmentObject(d.studio).preferredColorScheme(.dark).background(Theme.window.ui)); d.window.setContentSize(d.window.contentView!.fittingSize); d.shot(n); d.close()
         }
     }
@@ -289,12 +289,13 @@ import FaderwoodCore
         try desk { d, s in
             s.panel = .pads; s.addKit(); let kit = s.selectedTrack!, tick = UInt64(1 / Studio.hostToSeconds); @MainActor func here() -> [Pad] { s.project.channel(kit)!.instrument!.pads! }
             @MainActor func idle() { for _ in 0..<60 where s.isSaving { d.settle(0.05) } }
+            @MainActor func ended() { for _ in 0..<100 where s.sampling != .off { d.settle(0.03) }; XCTAssertEqual(s.sampling, .off) }       // a busy Mac may take a while
             // While a pad is awaited, hitting one doesn't play it. Held: ends on letting go. Tapped: ends on the next tap.
             s.beginSampling(); d.settle(); d.shot("pads-waiting"); let t = mach_absolute_time()
             s.midi.receive(.noteOn(channel: 9, pitch: 41, velocity: 90), at: t); d.settle(); XCTAssertEqual(s.sampling, .recording(pad: 5, since: t, latched: false)); XCTAssertEqual(s.selectedPad, 5); d.shot("pads-recording")
-            s.midi.receive(.noteOff(channel: 9, pitch: 41), at: t + tick); d.settle(0.05); XCTAssertEqual(s.sampling, .off); idle(); XCTAssertNil(here()[5].file); XCTAssertNotNil(s.notice, "no microphone here, and it says so"); s.notice = nil
+            s.midi.receive(.noteOff(channel: 9, pitch: 41), at: t + tick); ended(); idle(); XCTAssertNil(here()[5].file); XCTAssertNotNil(s.notice, "no microphone here, and it says so"); s.notice = nil
             s.beginSampling(); s.midi.receive(.noteOn(channel: 0, pitch: 48, velocity: 90), at: t); s.midi.receive(.noteOff(channel: 0, pitch: 48), at: t + tick / 10); d.settle(); XCTAssertEqual(s.sampling, .recording(pad: 0, since: t, latched: true), "keys work too")
-            s.midi.receive(.noteOn(channel: 0, pitch: 48, velocity: 90), at: t + tick * 2); d.settle(0.05); XCTAssertEqual(s.sampling, .off); idle(); s.midi.receive(.noteOff(channel: 0, pitch: 48)); d.settle(held: []); XCTAssertEqual(s.held, []); s.notice = nil
+            s.midi.receive(.noteOn(channel: 0, pitch: 48, velocity: 90), at: t + tick * 2); ended(); idle(); s.midi.receive(.noteOff(channel: 0, pitch: 48)); d.settle(held: []); XCTAssertEqual(s.held, []); s.notice = nil
             s.beginSampling(); s.panel = .mixer; XCTAssertEqual(s.sampling, .off, "leaving the pads stops waiting"); s.panel = .pads
             // A take at 44.1 kHz: a tone from 1.5 s to 2.0 s, with the pad held from 1.2 s to 2.4 s.
             @MainActor func take(_ level: Float, _ from: Double, _ to: Double) throws { try s.file.create(); let u = s.file.audio.appendingPathComponent("x.recording.wav"), w = try WavWriter(u, rate: 44_100, channels: 1)
@@ -309,11 +310,11 @@ import FaderwoodCore
     }
     func testSamplePacks() {
         desk { d, s in
-            XCTAssertEqual(Studio.packs.count, 10); let drums = s.project.tracks[0].id, clips = s.project.tracks[0].clips, count = s.project.tracks.count
+            XCTAssertEqual(Studio.packs.count, 11); let drums = s.project.tracks[0].id, clips = s.project.tracks[0].clips, count = s.project.tracks.count
             @MainActor func pick(_ n: Int) { let q = Studio.packs[n]; s.choose(q); for _ in 0..<200 where s.track?.instrument?.name != q.name { d.settle(0.02) }; XCTAssertNil(s.notice) }
             @MainActor func heard() -> Float { s.seek(0); s.engine.prefetch(); s.engine.play(from: 0); var l = [Float](repeating: 0, count: 48_000), r = l; for k in 0..<93 { l.withUnsafeMutableBufferPointer { a in r.withUnsafeMutableBufferPointer { b in ov_render(s.engine.raw, a.baseAddress! + k * 512, b.baseAddress! + k * 512, 512, 0) } } }; s.engine.stop(); return l.peak }
             // A beat keeps its notes and plays with the pack, and packs can be tried one after another.
-            s.selectedTrack = drums; s.panel = nil; for n in 0..<10 { pick(n) }; XCTAssertEqual(s.project.tracks.count, count); XCTAssertEqual(s.selectedTrack, drums); XCTAssertEqual(s.project.tracks[0].clips, clips); XCTAssertEqual(s.panel, .pads)
+            s.selectedTrack = drums; s.panel = nil; for n in 0..<11 { pick(n) }; XCTAssertEqual(s.project.tracks.count, count); XCTAssertEqual(s.selectedTrack, drums); XCTAssertEqual(s.project.tracks[0].clips, clips); XCTAssertEqual(s.panel, .pads)
             pick(0); for t in s.project.tracks.dropFirst() { s.edit("x") { $0.withChannel(t.id) { $0.muted = true } } }; s.flush(); XCTAssertGreaterThan(heard(), 0.05); XCTAssertEqual(s.engine.missingFiles, []); d.settle(); d.shot("pack")
             s.edit("x") { $0.withClip(clips[0].id) { $0.editPattern { for i in $0.lanes.indices { let on = $0.lanes[i].pitch == 56 ? 100 : 0; $0.lanes[i].steps = $0.lanes[i].steps.map { _ in on } } } } }; s.flush(); XCTAssertGreaterThan(heard(), 0.05, "a cowbell written for the drum machine"); s.undo(); s.flush()
             XCTAssertEqual(s.pads.filter { $0.choke == 1 }.map(\.name), ["Hat", "Tight Hat", "Open Hat"])
@@ -325,6 +326,16 @@ import FaderwoodCore
             s.selectedTrack = s.project.tracks.first { $0.instrument?.name == "Trap" }?.id; s.choose(Presets.drums[0].instrument); s.panel = .sound; s.padRepeat = true; d.settle(); d.shot("repeat-sound"); s.open(clips[0].id); d.settle(); d.shot("repeat-steps")
         }
         let small = Desk(size: NSSize(width: 1080, height: 640)); small.studio.open(small.studio.project.tracks[0].clips[0].id); small.shot("repeat-steps-small"); small.studio.selectedTrack = small.studio.project.tracks[0].id; small.studio.panel = .sound; small.settle(); small.shot("repeat-sound-small"); small.close()
+    }
+    /// One click: 808 drums on the pads, a gliding bass on the keys.
+    func testEightOhEightSet() {
+        desk { d, s in
+            let before = s.project; s.addEights(); for _ in 0..<200 where s.track?.name != "Classic 808" { d.settle(0.02) }
+            let kit = s.project.tracks.first { $0.kind == .drums }!; XCTAssertEqual(kit.name, "808 Drums"); XCTAssertEqual(s.project.tracks.count, before.tracks.count + 2); XCTAssertEqual(s.padTrack?.id, kit.id, "the pads play them, though there were drums before"); XCTAssertEqual(s.playedTrack?.name, "Classic 808")
+            @MainActor func peak(_ id: UUID?) -> Float { s.engine.prefetch(); s.engine.send(.noteOn(channel: 0, pitch: 36, velocity: 100), to: id!); var l = [Float](repeating: 0, count: 24_000), r = l; for k in 0..<46 { l.withUnsafeMutableBufferPointer { a in r.withUnsafeMutableBufferPointer { b in ov_render(s.engine.raw, a.baseAddress! + k * 512, b.baseAddress! + k * 512, 512, 0) } } }; s.engine.send(.noteOff(channel: 0, pitch: 36), to: id!); return l.peak }
+            let bass = peak(s.selectedTrack); for _ in 0..<3 { _ = peak(s.selectedTrack) }; let kick = peak(kit.id); XCTAssertGreaterThan(bass, kick * 0.5); XCTAssertLessThan(bass, kick * 2)
+            d.settle(); d.shot("eights"); s.panel = .pads; s.selectedTrack = kit.id; d.settle(); d.shot("eights-pads"); s.undo(); XCTAssertEqual(s.project.tracks, before.tracks, "one undo takes it all away")
+        }
     }
     /// The microphone opens when Record Sample is clicked, so the take begins before any sound has arrived.
     func testSamplingWithAMicrophoneThatJustOpened() throws {

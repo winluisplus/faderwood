@@ -72,6 +72,8 @@ public struct Instrument: Codable, Equatable, Sendable {
         state = try c.decodeIfPresent(Data.self, forKey: .state); pads = try c.decodeIfPresent([Pad].self, forKey: .pads)
         let all = Self.params(kind); if values.count < all.count { values += all[values.count...].map(\.initial) }     // saved before these controls existed
     }
+    /// Uses something the released versions before 0.8.0 would play differently.
+    var isNewest: Bool { kind == .synth && values.count > 36 && values[36] != 0 }
     /// Uses something the released versions before 0.7.0 would play differently.
     var isNewer: Bool {
         if case .soundBank("system", _, _, let bank) = source { return bank != 0 }
@@ -103,7 +105,8 @@ public struct Instrument: Codable, Equatable, Sendable {
             Param("FM", 0...1.5, 0), Param("Vel. to filter", 0...1, 0.3, .percent),
             // Added later. Their first values change nothing, so older songs sound the same.
             Param("Pulse width", 0.05...0.5, 0.5, .percent), Param("PWM", 0...1, 0, .percent), Param("Unison", 0...1, 0, .percent), Param("Low cut", 20...2000, 20, .hertz, log: true),
-            Param("Slope", 0...1, 0, .choice(["12 dB", "24 dB"])), Param("Drive", 0...1, 0, .percent), Param("Chorus", 0...1, 0, .percent), Param("Pitch env", -24...24, 0, .semitones), Param("Tremolo", 0...1, 0, .percent)]
+            Param("Slope", 0...1, 0, .choice(["12 dB", "24 dB"])), Param("Drive", 0...1, 0, .percent), Param("Chorus", 0...1, 0, .percent), Param("Pitch env", -24...24, 0, .semitones), Param("Tremolo", 0...1, 0, .percent),
+            Param("Glide when", 0...1, 0, .choice(["Always", "Overlap"]))]      // on every note, or only when the next key goes down before the last is let go
         case .drums: return [
             Param("Tune", -12...12, 0, .semitones), Param("Kick decay", 0...1, 0.45, .percent), Param("Kick punch", 0...1, 0.5, .percent),
             Param("Snare tone", 0...1, 0.4, .percent), Param("Snare snap", 0...1, 0.5, .percent), Param("Hat decay", 0...1, 0.3, .percent),

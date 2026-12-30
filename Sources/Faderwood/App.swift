@@ -8,10 +8,10 @@ import UniformTypeIdentifiers
     @StateObject private var studio = Studio.shared
     var body: some Scene {
         Window("Faderwood", id: "main") {
-            MainView().environmentObject(studio).frame(minWidth: 1080, minHeight: 640).preferredColorScheme(.dark)
+            MainView().environmentObject(studio).frame(minWidth: 1080, minHeight: 640).preferredColorScheme(Theme.scheme)
                 .navigationTitle(studio.isUntitled ? "Untitled" : studio.file.name).navigationSubtitle(studio.isDirty ? "Edited" : "")
         }.defaultSize(width: 1440, height: 880).commands { MenuCommands(studio: studio) }
-        Settings { SettingsView().environmentObject(studio).preferredColorScheme(.dark) }
+        Settings { SettingsView().environmentObject(studio).preferredColorScheme(Theme.scheme) }
     }
 }
 extension Studio {
@@ -26,7 +26,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.setActivationPolicy(.regular); NSApp.activate(ignoringOtherApps: true); NSWindow.allowsAutomaticWindowTabbing = false
         if !opened { Studio.shared.restore() }
-        Keys.install(Studio.shared)
+        Keys.install(Studio.shared); Help.shared.install()
     }
     private var opened = false
     func application(_ a: NSApplication, open urls: [URL]) {
@@ -50,20 +50,22 @@ struct MainView: View {
                 if studio.showLibrary { LibraryPanel().frame(width: 224); Theme.line.ui.frame(width: 1) }
                 GeometryReader { g in
                     VStack(spacing: 0) {
-                        TrackArea()
+                        if studio.showsGrid { ClipGrid() } else { TrackArea() }
                         if let p = studio.panel {
                             Theme.line.ui.frame(height: 5).overlay(Theme.control.ui.frame(width: 36, height: 2)).contentShape(Rectangle())
                                 .onHover { if $0 { NSCursor.resizeUpDown.set() } else { NSCursor.arrow.set() } }
                                 .gesture(DragGesture(coordinateSpace: .global).onChanged { d in if from == nil { from = height }; height = from! - d.translation.height }.onEnded { _ in from = nil })
-                            Group { switch p { case .editor: EditorPanel(); case .sound: SoundPanel(); case .pads: PadsPanel(); case .mixer: MixerPanel(); case .master: MasterPanel(); case .spatial: SpatialPanel() } }
+                            Group { switch p { case .editor: EditorPanel(); case .sound: if studio.isPro { DeviceRow() } else { SoundPanel() }; case .pads: PadsPanel(); case .mixer: MixerPanel(); case .master: MasterPanel(); case .spatial: SpatialPanel() } }
                                 .frame(height: min(max(height, p == .mixer ? 350 : p == .pads ? 280 : p == .master ? 290 : p == .spatial ? 300 : 230), max(g.size.height - 180, 230))).background(Theme.window.ui)
                         }
                     }
                 }
             }
         }
-        .background(Theme.window.ui).overlay(alignment: .bottom) { if let n = studio.notice { NoticeBar(notice: n) } }
-        .sheet(isPresented: $studio.showKnobSetup) { KnobSetup().environmentObject(studio) }
+        .environment(\.deck, Deck(studio: studio)).environment(\.learning, studio.learning)
+        .id(studio.lookTurn).background(Theme.window.ui).overlay(alignment: .bottom) { if let n = studio.notice { NoticeBar(notice: n) } }
+        .sheet(isPresented: $studio.showTour, onDismiss: { studio.tourClosed() }) { TourSheet(studio).preferredColorScheme(.dark) }
+        .sheet(item: $studio.settingUp) { g in ControllerSheet(studio, g).preferredColorScheme(.dark) }
         .sheet(isPresented: $studio.showExport) { ExportSheet().environmentObject(studio) }
     }
 }
@@ -78,6 +80,8 @@ struct MenuCommands: SwiftUI.Commands {
         }
         CommandGroup(replacing: .saveItem) {
             Button("Save") { studio.save() }.keyboardShortcut("s"); Button("Save As…") { studio.saveAs() }.keyboardShortcut("s", modifiers: [.command, .shift])
+            let earlier = studio.isUntitled ? [] : studio.file.versions
+            Menu("Go Back to Earlier Version") { ForEach(earlier, id: \.url) { v in Button(v.date.formatted(date: .abbreviated, time: .standard)) { studio.goBack(to: v) } } }.disabled(earlier.isEmpty || studio.isRecording)
             Divider(); Button("Import Audio…") { Commands.importAudio(studio, at: nil, track: nil) }.keyboardShortcut("i", modifiers: [.command, .shift])
             Button("Import Movie…") { studio.chooseMovie() }.disabled(studio.isRecording || studio.importingMovie)
             Button("Add Instrument or SoundFont…") { Commands.addSound(studio) }; Button("Export…") { studio.showExport = true }.keyboardShortcut("e")
@@ -93,7 +97,12 @@ struct MenuCommands: SwiftUI.Commands {
             Divider(); Button("Delete Track") { if let t = studio.selectedTrack { studio.deleteTrack(t) } }.keyboardShortcut(.delete, modifiers: .command).disabled(studio.track == nil)
         }
         CommandMenu("Clip") {
-            Button("Split at Playhead") { studio.splitAtPlayhead() }.keyboardShortcut("t"); Button("Duplicate") { studio.duplicateClips() }.keyboardShortcut("d").disabled(studio.selectedClips.isEmpty)
+            Button("Split at Playhead") { studio.splitAtPlayhead() }.keyboardShortcut("t"); Button("Duplicate") { studio.duplicateClips() }.keyboardShortcut("d").disabled(studio.selectedClips.isEmpty && !studio.showsGrid)
+        }
+        CommandGroup(replacing: .help) {
+            Button("Faderwood Help") { Help.shared.show() }.keyboardShortcut("?"); Button("Shortcuts") { Help.shared.show(HelpTopic.all.first { $0.title == "Shortcuts" }) }; Divider()
+            Button("Welcome Tour") { studio.showTour = true; Keys.window?.makeKeyAndOrderFront(nil) }.disabled(studio.isRecording || studio.settingUp != nil || studio.showExport)
+            Button("Controller Tour") { studio.settingUp = studio.gear.first; Keys.window?.makeKeyAndOrderFront(nil) }.disabled(studio.gear.isEmpty || studio.isRecording || studio.showTour || studio.showExport)
         }
         CommandMenu("Play") {
             Button("Play or Stop") { studio.togglePlay() }; Button("Record") { studio.toggleRecord() }; Button("Silence All Notes") { studio.engine.panic() }.keyboardShortcut(".", modifiers: .command)
@@ -130,10 +139,10 @@ struct MenuCommands: SwiftUI.Commands {
             switch ch {
             case "c": s.copyClips(); return true
             case "v": s.pasteClips(); return true
-            case "x": s.copyClips(); s.deleteClips(); return true
+            case "x": s.copyClips(); if s.showsGrid { s.clearCell() } else { s.deleteClips() }; return true
             case "a":
                 if tune { s.selectedSung = Set((s.openClip.flatMap(s.project.clip).flatMap(s.sungNotes) ?? []).map(\.id)) }
-                else if roll, let c = s.openClip.flatMap(s.project.clip), case .midi(let n) = c.content { s.selectedNotes = Set(n.map(\.id)) } else { s.selectedClips = Set(s.project.tracks.flatMap(\.clips).map(\.id)) }
+                else if roll, let c = s.openClip.flatMap(s.project.clip), case .midi(let n) = c.content { s.selectedNotes = Set(n.map(\.id)) } else if !s.showsGrid { s.selectedClips = Set(s.project.tracks.flatMap(\.clips).map(\.id)) }
                 return true
             default: return false
             }
@@ -144,7 +153,9 @@ struct MenuCommands: SwiftUI.Commands {
             if let k = piano[ch] { if !e.isARepeat { let p = s.playedTrack?.isKit == true ? 48 + k : min(s.typingOctave * 12 + 12 + k, 127);     // on pads, A is always pad 1
                 down[e.keyCode] = p; s.midi.receive(.noteOn(channel: 0, pitch: p, velocity: e.modifierFlags.contains(.shift) ? 120 : 92)) }; return true }
         }
+        if s.showsGrid, !roll, !tune, s.gridKey(e.keyCode, shift: e.modifierFlags.contains(.shift)) { return true }
         switch e.keyCode {
+        case 48: guard s.isPro else { return false }; s.showGrid.toggle(); return true
         case 49: if !e.isARepeat { s.togglePlay() }; return true
         case 36: s.seek(0); return true
         case 51, 117:
@@ -162,25 +173,8 @@ struct MenuCommands: SwiftUI.Commands {
         default: break
         }
         guard !e.isARepeat else { return false }
-        switch ch {
-        case "r": s.toggleRecord()
-        case "c": if !s.isRecording { s.edit("Cycle") { $0.cycle.on.toggle() } }
-        case "k": s.edit("Metronome") { $0.metronome.toggle() }
-        case "m": if let t = s.selectedTrack { s.edit("Mute") { $0.withChannel(t) { $0.muted.toggle() } } }
-        case "s": if let t = s.selectedTrack { s.edit("Solo") { $0.withChannel(t) { $0.soloed.toggle() } } }
-        case "x": s.panel = s.panel == .mixer ? nil : .mixer
-        case "p", "e": s.panel = s.panel == .editor ? nil : .editor
-        case "b": s.panel = s.panel == .sound ? nil : .sound
-        case "n": s.padRepeat.toggle()
-        case "g": s.panel = s.panel == .pads ? nil : .pads
-        case "l": s.panel = s.panel == .master ? nil : .master
-        case "d": s.panel = s.panel == .spatial ? nil : .spatial
-        case "y": s.showLibrary.toggle()
-        case "o": let there = s.showLibrary && s.showLoops; s.showLoops = !there; s.showLibrary = true
-        case "v": if s.project.movie != nil { s.showMovie.toggle() }
-        case "q": s.quantize()
-        default: return false
-        }
+        guard let ch, let k = s.options.action(for: String(ch)) ?? (ch == "e" ? .editor : nil) else { return false }
+        k.run(s)
         return true
     }
 }

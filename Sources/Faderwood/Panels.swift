@@ -9,18 +9,19 @@ struct ControlBar: View {
     @EnvironmentObject var studio: Studio
     var body: some View {
         HStack(spacing: Theme.gap) {
-            IconButton(icon: "books.vertical", help: "Library (Y)", on: studio.showLibrary) { studio.showLibrary.toggle() }
+            IconButton(icon: "books.vertical", help: studio.hint("Library", .library), on: studio.showLibrary) { studio.showLibrary.toggle() }
             ForEach(BottomPanel.allCases, id: \.self) { p in
-                IconButton(icon: p.icon, help: "\(p.rawValue) (\(p.key))", on: studio.panel == p) { studio.panel = studio.panel == p ? nil : p }
+                IconButton(icon: p.icon, help: studio.hint(p.rawValue, p.shortcut), on: studio.panel == p) { studio.panel = studio.panel == p ? nil : p }
             }
+            if studio.isPro { WorkspaceSwitch() }
             Spacer(minLength: Theme.gap)
             IconButton(icon: "backward.end.fill", help: "Go to start (Return)", enabled: !studio.isRecording) { studio.seek(0) }
             IconButton(icon: "stop.fill", help: "Stop") { studio.stop() }
             IconButton(icon: "play.fill", help: "Play or stop (Space)", on: studio.isPlaying && !studio.isRecording, color: Theme.play) { if !studio.isPlaying { studio.play() } }
-            IconButton(icon: "circle.fill", help: "Record (R)", on: studio.isRecording, color: Theme.record) { studio.toggleRecord() }
-            IconButton(icon: "repeat", help: "Cycle (C)", on: studio.project.cycle.on, color: Theme.cycle, enabled: !studio.isRecording) { studio.edit("Cycle") { $0.cycle.on.toggle() } }
+            IconButton(icon: "circle.fill", help: studio.hint("Record", .record), on: studio.isRecording, color: Theme.record) { studio.toggleRecord() }
+            IconButton(icon: "repeat", help: studio.hint("Cycle", .cycle), on: studio.project.cycle.on, color: Theme.cycle, enabled: !studio.isRecording) { studio.edit("Cycle") { $0.cycle.on.toggle() } }
             Display(live: studio.live)
-            IconButton(icon: "metronome", help: "Metronome (K)", on: studio.project.metronome) { studio.edit("Metronome") { $0.metronome.toggle() } }
+            IconButton(icon: "metronome", help: studio.hint("Metronome", .click), on: studio.project.metronome) { studio.edit("Metronome") { $0.metronome.toggle() } }
             Menu { ForEach(0..<3) { n in Button { studio.edit("Count-in") { $0.countInBars = n } } label: { if studio.project.countInBars == n { Label(Self.countIn(n), systemImage: "checkmark") } else { Text(Self.countIn(n)) } } } } label: { Text(Self.countIn(studio.project.countInBars)).font(Theme.caption) }
                 .menuStyle(.borderlessButton).frame(width: 106).help("Bars counted before recording starts").disabled(studio.isRecording)
             Spacer(minLength: Theme.gap)
@@ -145,7 +146,8 @@ private struct Status: View {
         HStack(spacing: Theme.gap) {
             if studio.isSaving { ProgressView().controlSize(.small).help("Processing the recording") }
             VStack(alignment: .trailing, spacing: 2) {
-                HStack(spacing: 4) { Circle().fill((studio.controllers.isEmpty ? Theme.faint : Theme.play).ui).frame(width: 6, height: 6); Text(studio.controllers.first ?? "No controller").lineLimit(1) }.help(studio.controllers.isEmpty ? "Connect a MIDI controller; it works as soon as it’s plugged in" : studio.controllers.joined(separator: ", "))
+                Button { studio.settingUp = studio.gear.first } label: { HStack(spacing: 4) { Circle().fill((studio.controllers.isEmpty ? Theme.faint : Theme.play).ui).frame(width: 6, height: 6); Text(studio.controllers.first ?? "No controller").lineLimit(1) }.contentShape(Rectangle()) }.buttonStyle(.plain).disabled(studio.gear.isEmpty || studio.isRecording)
+                    .help(studio.controllers.isEmpty ? "Connect a MIDI controller; it works as soon as it’s plugged in" : studio.controllers.joined(separator: ", ") + ". Click to set it up.")
                 Text("CPU \(Int(min(live.load, 9.99) * 100))%" + (studio.engine.plugInDelay >= 240 ? "  Delay \(milliseconds(studio.engine.plugInDelay))" : "")).foregroundStyle((live.load > 0.8 ? Theme.record : Theme.secondary).ui).monospacedDigit().lineLimit(1)
                     .help(studio.engine.plugInDelay >= 240 ? "Plug-ins delay the mix by \(milliseconds(studio.engine.plugInDelay)). Tracks, recordings and exports are kept in time." : "How hard the audio engine is working")
             }.font(Theme.caption).foregroundStyle(Theme.secondary.ui)
@@ -155,13 +157,24 @@ private struct Status: View {
 
 // MARK: Track headers
 
+/// Only drawn again when something it shows has changed. With many tracks, one moving knob would otherwise redraw them all.
 struct TrackHeader: View {
     @EnvironmentObject var studio: Studio
     let track: Track
+    var body: some View {
+        let s = studio, i = track.instrument?.id
+        TrackHeaderRow(studio: s, track: track, look: .init(index: s.project.trackIndex(track.id) ?? 0, count: s.project.tracks.count, selected: s.selectedTrack == track.id, loading: i.map(s.engine.isLoading) ?? false,
+                                                            failure: i.flatMap { s.engine.failures[$0] }, lane: s.automationShown[track.id], placed: s.isPlaced(track), keys: s.options.keys)).equatable()
+    }
+}
+@MainActor private struct TrackHeaderRow: View, Equatable {
+    struct Look: Equatable { var index, count: Int, selected, loading: Bool, failure: String?, lane: AutomationTarget?, placed: Bool, keys: [String: String] }
+    let studio: Studio, track: Track, look: Look
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.look == b.look && a.track == b.track }
     @State private var name: String?
     @FocusState private var naming: Bool
     var body: some View {
-        let id = track.id, selected = studio.selectedTrack == id
+        let id = track.id, selected = look.selected
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Theme.track(track.color).ui.frame(width: 5)
@@ -181,8 +194,8 @@ struct TrackHeader: View {
                         } label: { Image(systemName: "point.topleft.down.curvedto.point.bottomright.up") }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20).help("Show automation").accessibilityLabel("Show automation")
                     }
                     HStack(spacing: 4) {
-                        LetterButton(letter: "M", help: "Mute (M)", on: track.muted, color: Theme.mute) { studio.edit("Mute") { $0.withChannel(id) { $0.muted.toggle() } } }
-                        LetterButton(letter: "S", help: "Solo (S)", on: track.soloed, color: Theme.solo) { studio.edit("Solo") { $0.withChannel(id) { $0.soloed.toggle() } } }
+                        LetterButton(letter: "M", help: studio.hint("Mute", .mute), on: track.muted, color: Theme.mute) { studio.edit("Mute") { $0.withChannel(id) { $0.muted.toggle() } } }
+                        LetterButton(letter: "S", help: studio.hint("Solo", .solo), on: track.soloed, color: Theme.solo) { studio.edit("Solo") { $0.withChannel(id) { $0.soloed.toggle() } } }
                         LetterButton(letter: "R", help: "Record on this track", on: track.armed, color: Theme.record) { studio.setArmed(id, !track.armed) }
                         if track.kind == .audio { LetterButton(letter: "I", help: "Hear the input. Use headphones to avoid feedback.", on: track.monitoring, color: Theme.warning) { studio.setMonitoring(id, !track.monitoring) } }
                         VStack(spacing: 3) {
@@ -208,11 +221,17 @@ struct TrackHeader: View {
             Divider(); Button("Delete Track", role: .destructive) { studio.deleteTrack(id) }
         }
     }
-    private func rename() { if let n = name?.trimmingCharacters(in: .whitespaces), !n.isEmpty { studio.edit("Rename Track") { $0.withChannel(track.id) { $0.name = n } } }; name = nil }
+    @MainActor private func rename() { if let n = name?.trimmingCharacters(in: .whitespaces), !n.isEmpty { studio.edit("Rename Track") { $0.withChannel(track.id) { $0.name = n } } }; name = nil }
 }
 func milliseconds(_ frames: Int) -> String { let ms = Double(frames) / sampleRate * 1000; return ms < 10 ? String(format: "%.1f ms", ms) : "\(Int(ms.rounded())) ms" }
 func panText(_ p: Double) -> String { abs(p) < 0.01 ? "C" : p < 0 ? "L\(Int(-p * 100))" : "R\(Int(p * 100))" }
 
+struct AddTrackMenu: View {
+    @EnvironmentObject var studio: Studio
+    var body: some View {
+        Menu { Button("Drummer") { studio.addDrummer() }.disabled(studio.isRecording); Button("Drums") { studio.addTrack(.drums) }; Button("Pads") { studio.panel = .pads; studio.addKit() }; Button("Instrument") { studio.addTrack(.instrument) }; Button("Audio") { studio.addTrack(.audio) } } label: { Label("Add Track", systemImage: "plus") }.menuStyle(.borderlessButton).frame(width: 104)
+    }
+}
 struct TrackArea: View {
     @EnvironmentObject var studio: Studio
     static let snaps: [(String, Int)] = [("Bar", -1), ("Beat", 960), ("1/8", 480), ("1/16", 240), ("Off", 0)]
@@ -220,7 +239,7 @@ struct TrackArea: View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 HStack(spacing: Theme.gap) {
-                    Menu { Button("Drummer") { studio.addDrummer() }.disabled(studio.isRecording); Button("Drums") { studio.addTrack(.drums) }; Button("Pads") { studio.panel = .pads; studio.addKit() }; Button("Instrument") { studio.addTrack(.instrument) }; Button("Audio") { studio.addTrack(.audio) } } label: { Label("Add Track", systemImage: "plus") }.menuStyle(.borderlessButton).frame(width: 104)
+                    AddTrackMenu()
                     Spacer()
                     Picker("Snap", selection: $studio.snap) { ForEach(Self.snaps, id: \.1) { Text($0.0).tag($0.1) } }.controlSize(.small).frame(width: 110).help("Clips and the playhead move in these steps. Hold Control to move freely.")
                 }.font(Theme.body).padding(.horizontal, Theme.gap).frame(width: Theme.headerWidth, height: RulerView.height(studio.project)).background(Theme.panel.ui)
@@ -258,6 +277,11 @@ struct MixerPanel: View {
 struct Strip: View {
     @EnvironmentObject var studio: Studio
     let track: Track
+    var body: some View { StripBody(studio: studio, track: track, selected: studio.selectedTrack == track.id, placed: studio.isPlaced(track)).equatable() }
+}
+@MainActor private struct StripBody: View, Equatable {
+    let studio: Studio, track: Track, selected, placed: Bool
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.selected == b.selected && a.placed == b.placed && a.track == b.track }
     var body: some View {
         let id = track.id, normal = track.kind != .bus && track.kind != .master
         VStack(spacing: 6) {
@@ -277,14 +301,15 @@ struct Strip: View {
                 LetterButton(letter: "M", help: "Mute", on: track.muted, color: Theme.mute) { studio.edit("Mute") { $0.withChannel(id) { $0.muted.toggle() } } }
                 if normal { LetterButton(letter: "S", help: "Solo", on: track.soloed, color: Theme.solo) { studio.edit("Solo") { $0.withChannel(id) { $0.soloed.toggle() } } } }
             }
-            Text(track.name).font(Theme.strong).foregroundStyle(Theme.text.ui).lineLimit(1).frame(maxWidth: .infinity).padding(.vertical, 3).background((normal ? Theme.track(track.color).blended(withFraction: 0.45, of: .black)! : Theme.control).ui)
+            Text(track.name).font(Theme.strong).foregroundStyle((normal ? Theme.paper : Theme.text).ui).lineLimit(1).frame(maxWidth: .infinity).padding(.vertical, 3).background((normal ? Theme.track(track.color).blended(withFraction: 0.45, of: .black)! : Theme.control).ui)
         }
-        .padding(.top, 6).frame(width: 104).background((studio.selectedTrack == id ? Theme.raised : Theme.panel).ui).contentShape(Rectangle())
+        .padding(.top, 6).frame(width: 104).background((selected ? Theme.raised : Theme.panel).ui).contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { studio.selectedTrack = id })
     }
 }
 struct Fader: View {
-    @EnvironmentObject var studio: Studio
+    @Environment(\.deck) private var deck
+    private var studio: Studio { deck.studio! }
     let track: Track
     @State private var from: Double?
     var body: some View {
@@ -362,7 +387,7 @@ struct EffectEditor: View {
 
 struct SoundPanel: View {
     @EnvironmentObject var studio: Studio
-    private static let groups: [(String, Range<Int>)] = [("Oscillators", 0..<7), ("Filter", 7..<10), ("Volume envelope", 10..<14), ("Filter envelope", 14..<18), ("Movement", 18..<22), ("Output", 22..<27), ("Character", 27..<36)]
+    static let groups: [(String, Range<Int>)] = [("Oscillators", 0..<7), ("Filter", 7..<10), ("Volume envelope", 10..<14), ("Filter envelope", 14..<18), ("Movement", 18..<22), ("Output", 22..<27), ("Character", 27..<37)]
     var body: some View {
         if let t = studio.track {
             VStack(spacing: 0) {
@@ -426,9 +451,9 @@ struct LibraryPanel: View {
     @EnvironmentObject var studio: Studio
     @State var search = ""
     @State private var origin = Origin.all
-    @State private var open: Set<String> = ["My sounds", "Sample packs", "Keys"]
+    @State private var open: Set<String> = ["My sounds", "Sample packs", "808", "Keys"]
     private static let units = PlugIns.available(instruments: true).filter { !$0.name.hasPrefix("Apple: ") }
-    private static let order = ["My sounds", "Drum kits", "Keys", "Organs", "Bass", "Guitar", "Lead", "Pads", "Plucks", "Synth strings", "Synth brass", "Bells and mallets", "Sequences", "Orchestra", "World", "Percussion", "Effects"]
+    private static let order = ["808", "My sounds", "Drum kits", "Keys", "Organs", "Bass", "Guitar", "Lead", "Pads", "Plucks", "Synth strings", "Synth brass", "Bells and mallets", "Sequences", "Orchestra", "World", "Percussion", "Effects"]
     private enum Origin: String, CaseIterable { case all = "All Sounds", own = "Faderwood", mac = "Roland Set in macOS", free = "Free Downloads" }
     private struct Section: Identifiable { let id: String; let sounds: [Instrument], downloads: [RemoteInstrument]; var count: Int { sounds.count + downloads.count } }
     private var sections: [Section] {
@@ -437,7 +462,7 @@ struct LibraryPanel: View {
         for k in studio.installed where origin == .all || origin == .free && !k.credit.isEmpty { add(k.category, studio.instrument(k)) }
         if origin == .all || origin == .own { for p in Presets.drums + Presets.synths { add(p.category, p.instrument, "Synth") } }
         if origin == .all || origin == .mac { for p in Presets.system { add(p.category, p.instrument, "Roland") } }
-        if origin == .all || origin == .free { for r in RemoteInstrument.catalog where !there.contains(r.folder) && (match(r.name) || match(r.category)) { downloads[r.category, default: []].append(r) } }
+        if origin == .all || origin == .free { for r in RemoteInstrument.catalog where (there.isEmpty || !there.contains(r.folder)) && (match(r.name) || match(r.category)) { downloads[r.category, default: []].append(r) } }
         return Self.order.map { Section(id: $0, sounds: sounds[$0] ?? [], downloads: downloads[$0] ?? []) }.filter { $0.count > 0 }
     }
     private func match(_ s: String) -> Bool { search.isEmpty || s.localizedCaseInsensitiveContains(search) }
@@ -459,6 +484,7 @@ struct LibraryPanel: View {
                     if !packs.isEmpty { heading("Sample packs", packs.count); if shows("Sample packs") { ForEach(packs) { p in item(p.name, studio.track?.instrument?.name == p.name) { studio.choose(p) }.help(p.credit) } } }
                     ForEach(groups) { g in
                         heading(g.id, g.count)
+                        if g.id == "808", shows(g.id) { eights }
                         if shows(g.id) { ForEach(g.sounds, id: \.id) { row($0) }; ForEach(g.downloads, id: \.name) { Download(item: $0) } }
                     }
                     if !units.isEmpty { heading("Plug-in instruments", units.count); if shows("Plug-in instruments") { ForEach(units, id: \.self) { u in row({ var i = Instrument(.audioUnit, name: u.name); i.audioUnit = u; return i }()) } } }
@@ -466,6 +492,13 @@ struct LibraryPanel: View {
                 }.padding(.bottom, Theme.pad)
             }
         }
+    }
+    @ViewBuilder private var eights: some View {
+        Button { studio.addEights() } label: {
+            HStack(spacing: 7) { Image(systemName: "plus.circle.fill").foregroundStyle(Theme.accent.ui); VStack(alignment: .leading, spacing: 1) { Text("808 Set").font(Theme.strong); Text("Drums on pads, bass on keys").font(Theme.caption).foregroundStyle(Theme.secondary.ui) }; Spacer(minLength: 0) }
+                .foregroundStyle(Theme.text.ui).padding(.horizontal, Theme.gap).frame(height: 38).contentShape(Rectangle())
+        }.buttonStyle(.plain).help("Adds two tracks: 808 drums for your pads and a gliding 808 bass for your keys")
+        if let p = Studio.eights { item(p.name, studio.track?.instrument?.name == p.name) { studio.choose(p) }.help(p.credit) }
     }
     /// A search opens every section it finds something in.
     private func shows(_ s: String) -> Bool { !search.isEmpty || open.contains(s) }

@@ -112,7 +112,7 @@ struct MovieRow: View {
                 Image(systemName: "film").foregroundStyle(Theme.secondary.ui).frame(width: 18)
                 VStack(alignment: .leading, spacing: 1) { Text(movie.name).font(Theme.strong).lineLimit(1).truncationMode(.middle); MovieTime(live: studio.live, movie: movie) }
                 Spacer(minLength: 0)
-                Button { studio.showMovie.toggle() } label: { Image(systemName: studio.showMovie ? "rectangle.inset.filled" : "rectangle") }.buttonStyle(.plain).foregroundStyle((studio.showMovie ? Theme.accent : Theme.secondary).ui).help("Show or hide the movie window (V)").accessibilityLabel(studio.showMovie ? "Hide movie window" : "Show movie window")
+                Button { studio.showMovie.toggle() } label: { Image(systemName: studio.showMovie ? "rectangle.inset.filled" : "rectangle") }.buttonStyle(.plain).foregroundStyle((studio.showMovie ? Theme.accent : Theme.secondary).ui).help(studio.hint("Show or hide the movie window", .movie)).accessibilityLabel(studio.showMovie ? "Hide movie window" : "Show movie window")
                 Menu { MovieMenu() } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Movie options")
             }.font(Theme.body).padding(.horizontal, Theme.gap).frame(width: Theme.headerWidth, height: Theme.movieHeight).background(Theme.panel.ui).contextMenu { MovieMenu() }
             Hosted { MovieStrip($0) }.frame(height: Theme.movieHeight)
@@ -137,6 +137,7 @@ private struct MovieMenu: View {
 }
 
 final class MovieStrip: StudioView {
+    override var showsLevels: Bool { false }
     private enum Grip { case body, left, right }
     private var drag: (grip: Grip, tick: Int, before: Project)?
     init(_ s: Studio) { super.init(s); s.movieFrames.onChange = { [weak self] in self?.needsDisplay = true } }

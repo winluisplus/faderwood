@@ -144,7 +144,7 @@ extension Project {
     /// Replaces a clip with takes by one ordinary clip for each part. They overlap a little, so it sounds the same.
     @discardableResult
     public mutating func flattenTakes(_ id: UUID) -> Set<UUID> {
-        guard let c = clip(id), let t = track(ofClip: id), c.loopLength == nil, case .audio(let a) = c.content, !a.takes.isEmpty else { return [] }
+        guard cell(of: id) == nil, let c = clip(id), let t = track(ofClip: id), c.loopLength == nil, case .audio(let a) = c.content, !a.takes.isEmpty else { return [] }
         let clock = time(c), fade = Double(AudioContent.takeFade), first = Int(a.unwarped(Double(a.offset)).rounded()), stop = Int(a.unwarped(Double(a.offset) + clock.frames(c.length) / a.stretch).rounded()), all = a.sounding(first, stop)
         func tick(_ frame: Int) -> Int { min(max(c.start + clock.ticks((a.warped(Double(frame)) - Double(a.offset)) * a.stretch), c.start), c.end) }
         var made: [Clip] = []

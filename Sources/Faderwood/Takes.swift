@@ -14,8 +14,8 @@ extension Studio {
     func flatten(_ clip: UUID) { edit("Flatten Takes") { p in let made = p.flattenTakes(clip); if !made.isEmpty { selectedClips = made; if openClip == clip { openClip = p.track(ofClip: made.first!)?.clips.filter { made.contains($0.id) }.min { $0.start < $1.start }?.id } } } }
     /// While a track records, what is already there stays quiet, so a new take isn’t sung against the last one.
     var heardProject: Project {
-        guard recordClock != nil else { return project }
-        var p = project
+        var p = project; if options.clickOnlyWhileRecording, recordClock == nil { p.metronome = false }
+        guard recordClock != nil else { return p }
         for id in takeTracks where p.channel(id)?.kind == .audio { p.withChannel(id) { for i in $0.clips.indices { $0.clips[i].muted = true } } }
         return p
     }
@@ -23,6 +23,7 @@ extension Studio {
 
 /// The takes of a clip, one above the other. Drag across a take to hear that part of it; click to swap a whole part.
 final class TakesView: StudioView {
+    override var showsLevels: Bool { false }
     private enum Drag { case none, swipe(UUID, AudioPiece, Int, CGFloat, AudioContent, Bool), cut(Int, AudioPiece, AudioContent) }
     private var drag = Drag.none, scrollY: CGFloat = 0, shown: (UUID, Int)?
     private let names: CGFloat = 108, top: CGFloat = 16
@@ -32,7 +33,7 @@ final class TakesView: StudioView {
     private var clip: Clip? { studio.openClip.flatMap(studio.project.clip) }
     private var audio: AudioContent? { if case .audio(let a)? = clip?.content, !a.takes.isEmpty { return a }; return nil }
     private var row: CGFloat { max(36, min(76, (bounds.height - top) / CGFloat(max(audio?.takes.count ?? 1, 1)))) }
-    override var headX: CGFloat { let v = names + span.x(studio.live.tick); return v < names ? -1 : v }
+    override var headX: CGFloat { let v = names + span.x(editorTick); return v < names ? -1 : v }
     private func x(sample: Double) -> CGFloat { names + CGFloat(studio.project.exactTicks(sample)) * span.pointsPerTick - span.scroll }
     private func sample(_ x: CGFloat) -> Double { studio.project.exactSamples(Double((x - names + span.scroll) / span.pointsPerTick)) }
     /// Where a frame of the stack is drawn, in one stretch of the clip.
@@ -68,7 +69,7 @@ final class TakesView: StudioView {
                     let u = max(x(a.parts[q].from, k), from), v = min(q + 1 < a.parts.count ? x(a.parts[q + 1].from, k) : to, to); guard v > u else { continue }
                     (color.blended(withFraction: 0.35, of: .black) ?? color).setFill(); NSBezierPath(roundedRect: NSRect(x: u, y: box.minY, width: v - u, height: box.height), xRadius: 3, yRadius: 3).fill()
                 }
-                if missing { label("File missing", box.insetBy(dx: 6, dy: 4), Theme.text); continue }
+                if missing { label("File missing", box.insetBy(dx: 6, dy: 4), Theme.paper); continue }
                 guard let w else { continue }
                 let quiet = NSBezierPath(), heard = NSBezierPath()
                 for px in stride(from: max(from, names).rounded(), to: min(to, bounds.width), by: 1) {

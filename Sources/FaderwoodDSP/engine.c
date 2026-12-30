@@ -13,9 +13,11 @@
 #define JUMPS 1024
 #define LINE 131072
 #define REPEATS 64
+#define FADE 240
+#define NEAR 0.487        // rounds to the nearest sample; not a half, which beats land on and rounding would miss or double
 
-typedef enum { CMD_PLAY, CMD_STOP, CMD_SEEK, CMD_MIDI, CMD_PANIC, CMD_REPEAT } CommandType;
-typedef struct { CommandType type; int64_t a, b; int32_t slot; uint8_t m[3]; } Command;
+typedef enum { CMD_PLAY, CMD_STOP, CMD_SEEK, CMD_MIDI, CMD_PANIC, CMD_REPEAT, CMD_LAUNCH } CommandType;
+typedef struct { CommandType type; int64_t a, b; int32_t slot; uint8_t m[3]; double every; } Command;
 typedef struct { int64_t end; uint8_t pitch; uint8_t on; } ActiveNote;
 
 typedef struct { int64_t due; uint8_t m[3]; } WaitingEvent;
@@ -23,11 +25,17 @@ typedef struct { int64_t due; uint8_t m[3]; } WaitingEvent;
 typedef struct { int64_t time, position, gate; int playing; } Jump;
 struct OvDelay { float b[2][LINE]; uint32_t w; int32_t wait; };      // wait -1: just emptied, nothing to fade from
 
+/// What a track plays from the grid: `start` is the beat its present pass began, `frames` the samples since then.
+typedef struct { int64_t id; double start; int64_t frames; } Live;
+
 typedef struct {
     WaitingEvent waiting[WAITING]; uint32_t in, out; int64_t lastDue;
     ActiveNote active[ACTIVE];
     float left, right, sends[2];
     int primed;
+    Live live, was; int fade;                            // `was` fades out over the first samples of what replaced it
+    int queued, atOnce, let_go; int64_t next; double every;   // let_go: end the notes of what was replaced
+    _Atomic int64_t shownNow, shownNext; _Atomic double shownBeat;
     float spot[2][12], ring[2][6], low; int spotted;     // gains in every speaker, for the left and right half of a placed sound
 } SlotState;
 
@@ -45,7 +53,9 @@ struct OvEngine {
     int playing, stopping;
     int64_t position, elapsed, gate, time;
     int startFade;
-    int releaseAll;
+    int releaseAll, cycled;                              // cycled: only the arrangement went back
+    double beats; int announce;                          // quarter notes the song has played, whatever its position does; announce: say what plays from here on
+    OvLaunched launched[RING]; _Atomic uint32_t launchedHead, launchedTail;
 
     _Atomic uint32_t clockSequence; OvClock clock;
 
@@ -74,6 +84,7 @@ OvEngine *ov_engine_create(void) {
     OvEngine *e = calloc(1, sizeof(OvEngine));
     e->producers = OS_UNFAIR_LOCK_INIT;
     atomic_store(&e->monitorRatio, 1.0);
+    for (int i = 0; i < OV_MAX_SLOTS; i++) { e->slots[i].next = OV_NOTHING; atomic_store(&e->slots[i].shownNext, OV_NOTHING); }
     return e;
 }
 void ov_engine_destroy(OvEngine *e) { free(e); }
@@ -106,6 +117,19 @@ void ov_seek(OvEngine *e, int64_t p) { push(e, (Command){ .type = CMD_SEEK, .a =
 void ov_panic(OvEngine *e) { push(e, (Command){ .type = CMD_PANIC }); }
 void ov_midi(OvEngine *e, int32_t slot, uint8_t s, uint8_t a, uint8_t b) {
     push(e, (Command){ .type = CMD_MIDI, .slot = slot, .m = { s, a, b } });
+}
+void ov_launch(OvEngine *e, int32_t slot, int64_t id, double every) {
+    if (slot >= 0 && slot < OV_MAX_SLOTS) push(e, (Command){ .type = CMD_LAUNCH, .slot = slot, .a = id, .every = every });
+}
+OvLive ov_live(OvEngine *e, int32_t slot) {
+    if (slot < 0 || slot >= OV_MAX_SLOTS) return (OvLive){ OV_ARRANGEMENT, OV_NOTHING, 0 };
+    SlotState *s = &e->slots[slot];
+    return (OvLive){ atomic_load(&s->shownNow), atomic_load(&s->shownNext), atomic_load(&s->shownBeat) };
+}
+int32_t ov_take_launched(OvEngine *e, OvLaunched *out, int32_t most) {
+    uint32_t t = atomic_load_explicit(&e->launchedTail, memory_order_relaxed), h = atomic_load_explicit(&e->launchedHead, memory_order_acquire); int32_t n = 0;
+    while (t != h && n < most) out[n++] = e->launched[t++ % RING];
+    atomic_store_explicit(&e->launchedTail, t, memory_order_release); return n;
 }
 void ov_repeat_every(OvEngine *e, double quarters) { atomic_store(&e->repeatEvery, quarters); }
 void ov_repeat(OvEngine *e, int32_t slot, uint8_t pitch, uint8_t velocity, int32_t down) {
@@ -223,11 +247,16 @@ static void commands(OvEngine *e) {
     for (; t != h; t++) {
         Command c = e->ring[t % RING];
         switch (c.type) {
-            case CMD_PLAY: begin(e, c.a, c.b); e->playing = 1; e->stopping = 0; jumped(e); break;
+            case CMD_PLAY:
+                // Clips of the grid start over with the song, and carry on when it was playing already.
+                for (int i = 0; i < OV_MAX_SLOTS; i++) { SlotState *s = &e->slots[i]; if (!e->playing) { s->live.start = e->beats; s->live.frames = 0; s->fade = 0; if (s->queued) s->atOnce = 1; } }
+                if (e->playing) e->cycled = 1;
+                begin(e, c.a, c.b); e->playing = 1; e->stopping = 0; e->announce = 1; jumped(e); break;
             case CMD_STOP: if (e->playing) e->stopping = 1; break;
-            case CMD_SEEK: begin(e, c.a, 0); jumped(e); break;
+            case CMD_SEEK: if (e->playing) e->cycled = 1; begin(e, c.a, 0); jumped(e); break;
             case CMD_PANIC: e->releaseAll = 2; for (int i = 0; i < REPEATS; i++) e->repeats[i].down = e->repeats[i].due = 0; break;
             case CMD_REPEAT: repeat(e, &c); break;
+            case CMD_LAUNCH: { SlotState *s = &e->slots[c.slot]; s->next = c.a; s->every = c.every; s->queued = 1; s->atOnce = 0; break; }
             case CMD_MIDI: e->live[e->liveCount++] = c; break;
         }
     }
@@ -253,11 +282,70 @@ static void emit(EventList *l, int offset, uint8_t s, uint8_t a, uint8_t b) {
     l->e[i] = (OvEvent){ offset, s, a, b };
 }
 
+static const OvLaunch *launch_of(const OvTrack *t, int64_t id) {
+    if (id > 0) for (int i = 0; i < t->launchCount; i++) if (t->launches[i].id == id) return &t->launches[i];
+    return NULL;
+}
+/// One pass, or part of one, inside a block: samples `from` up to `to`.
+typedef struct { int from, to; double start; int64_t frames; } Pass;
+/// The next pass of a clip in this block. Begin with `to` at 0. Returns 0 when there are no more.
+static int pass(const OvEngine *e, const OvLaunch *c, const Live *v, double quarter, int n, Pass *p) {
+    if (p->to >= n || c->length <= 0) return 0;
+    if (p->to == 0) { p->from = 0; p->start = v->start; p->frames = v->frames; }
+    else { if (c->once) return 0; p->from = p->to; p->start += c->length; p->frames = 0; }
+    // A clip made shorter while it plays goes on from the place it would be at.
+    double behind = e->beats - (p->start + c->length); if (behind > 1e-6 && !c->once) p->start += ceil(behind / c->length - 1e-6) * c->length;
+    double end = floor((p->start + c->length - e->beats) * quarter + NEAR);
+    p->to = end >= n ? n : end > p->from ? (int)end : p->from + 1;
+    return 1;
+}
+/// Moves on to where the next block begins.
+static void advance(const OvEngine *e, const OvLaunch *c, Live *v, double quarter, int n) {
+    if (!c) return;
+    Pass p = { 0 }; int64_t frames = v->frames; double start = v->start;
+    while (pass(e, c, v, quarter, n, &p)) { start = p.start; frames = p.frames + p.to - p.from; }
+    if (!c->once && floor((start + c->length - e->beats) * quarter + NEAR) <= n) { start += c->length; frames = 0; }
+    v->start = start; v->frames = frames;
+}
+static int free_note(SlotState *st, EventList *out, int offset, uint8_t pitch) {
+    int empty = -1;
+    for (int i = 0; i < ACTIVE; i++) {
+        ActiveNote *a = &st->active[i];
+        if (a->on && a->pitch == pitch) { emit(out, offset, 0x80, pitch, 0); a->on = 0; }
+        if (!a->on && empty < 0) empty = i;
+    }
+    return out->count > EVENTS - ACTIVE ? -1 : empty;
+}
+/// The same for a clip of the grid. Its notes end by the engine's time, not by the place in the song.
+static void gather_live(OvEngine *e, const OvTrack *t, EventList *out, int n, int content, double quarter) {
+    SlotState *st = &e->slots[t->slot]; out->count = 0;
+    int all = (e->releaseAll && !e->cycled) || e->releaseAll == 2 || st->let_go;
+    for (int i = 0; i < ACTIVE; i++) {
+        ActiveNote *a = &st->active[i]; if (!a->on || !(all || a->end < e->time + n)) continue;
+        emit(out, !all && a->end > e->time ? (int)(a->end - e->time) : 0, 0x80, a->pitch, 0); a->on = 0;
+    }
+    const OvLaunch *c = content ? launch_of(t, st->live.id) : NULL; if (!c) return;
+    Pass p = { 0 };
+    while (pass(e, c, &st->live, quarter, n, &p)) {
+        double from = e->beats + (p.from - 1) / quarter - p.start; int lo = 0, hi = c->noteCount;
+        while (lo < hi) { int m = (lo + hi) / 2; if (c->notes[m].start < from) lo = m + 1; else hi = m; }
+        for (; lo < c->noteCount; lo++) {
+            const OvBeatNote *k = &c->notes[lo]; double x = floor((p.start + k->start - e->beats) * quarter + NEAR);
+            if (x >= p.to) break;
+            if (x < p.from) continue;
+            int at = (int)x, slot = free_note(st, out, at, k->pitch); if (slot < 0) continue;
+            double beats = fmin(k->length, c->length - k->start); int64_t end = e->time + at + (int64_t)fmax(beats * quarter, 1);
+            emit(out, at, 0x90, k->pitch, k->velocity);
+            if (end < e->time + n) emit(out, (int)(end - e->time), 0x80, k->pitch, 0); else st->active[slot] = (ActiveNote){ end, k->pitch, 1 };
+        }
+    }
+}
+
 /// Events the project's clips make in this block.
 static void gather(OvEngine *e, const OvTrack *t, EventList *out, int n, int content) {
     SlotState *st = &e->slots[t->slot];
     out->count = 0;
-    if (e->releaseAll) {
+    if (e->releaseAll || st->let_go) {
         for (int i = 0; i < ACTIVE; i++) if (st->active[i].on) { emit(out, 0, 0x80, st->active[i].pitch, 0); st->active[i].on = 0; }
     }
     if (!e->playing) return;
@@ -273,13 +361,8 @@ static void gather(OvEngine *e, const OvTrack *t, EventList *out, int n, int con
     while (lo < hi) { int m = (lo + hi) / 2; if (t->notes[m].start < p) lo = m + 1; else hi = m; }
     for (; lo < t->noteCount && t->notes[lo].start < p + n; lo++) {
         const OvNote *k = &t->notes[lo];
-        int offset = (int)(k->start - p), freeSlot = -1;
-        for (int i = 0; i < ACTIVE; i++) {
-            ActiveNote *a = &st->active[i];
-            if (a->on && a->pitch == k->pitch) { emit(out, offset, 0x80, k->pitch, 0); a->on = 0; }
-            if (!a->on && freeSlot < 0) freeSlot = i;
-        }
-        if (freeSlot < 0 || out->count > EVENTS - ACTIVE) continue;
+        int offset = (int)(k->start - p), freeSlot = free_note(st, out, offset, k->pitch);
+        if (freeSlot < 0) continue;
         int64_t end = k->start + (k->length > 0 ? k->length : 1);
         emit(out, offset, 0x90, k->pitch, k->velocity);
         if (end < p + n) emit(out, (int)(end - p), 0x80, k->pitch, 0);
@@ -334,9 +417,10 @@ static void repeats(OvEngine *e, const OvTrack *t, EventList *out, int n) {
 }
 
 /// What the instrument hears now: live playing at once, clips after their wait.
-static void listen(OvEngine *e, const OvTrack *t, EventList *out, int n, int content) {
+static void listen(OvEngine *e, const OvTrack *t, EventList *out, int n, int content, double quarter) {
     SlotState *st = &e->slots[t->slot];
-    EventList made; gather(e, t, &made, n, content);
+    EventList made; if (st->live.id != OV_ARRANGEMENT) gather_live(e, t, &made, n, content, quarter); else gather(e, t, &made, n, content);
+    st->let_go = 0;
     out->count = 0;
     if (e->releaseAll == 2) {       // panic: nothing on its way may still arrive
         while (st->out != st->in) { WaitingEvent *w = &st->waiting[st->out++ % WAITING]; if ((w->m[0] & 0xF0) == 0x80) emit(out, 0, w->m[0], w->m[1], w->m[2]); }
@@ -365,14 +449,14 @@ static inline float source_at(const OvSource *s, int64_t frame, int ch) {
     return s->f32 ? s->f32[i] : s->i16[i] * (1.0f / 32768.0f);
 }
 
-static void regions(OvEngine *e, const OvTrack *t, float *l, float *r, int n) {
-    int64_t p = e->position;
-    for (int i = 0; i < t->regionCount; i++) {
-        const OvRegion *g = &t->regions[i];
+/// Adds samples `first` up to `n` of recordings, of which `p` is the place at sample 0. `last` counts down to silence, or is under 0.
+static void regions(const OvEngine *e, const OvRegion *all, int count, int64_t p, int first, float *l, float *r, int n, int startFade, int last) {
+    for (int i = 0; i < count; i++) {
+        const OvRegion *g = &all[i];
         if (g->start >= p + n || g->start + g->length <= p) continue;
-        int from = g->start > p ? (int)(g->start - p) : 0;
+        int from = g->start > p + first ? (int)(g->start - p) : first;
         int to = g->start + g->length < p + n ? (int)(g->start + g->length - p) : n;
-        int fade = e->startFade && g->start < p;
+        int fade = startFade && g->start < p;
         for (int k = from; k < to; k++) {
             int64_t at = p + k - g->start, frame = g->offset + at;
             if (frame < 0) continue;
@@ -385,9 +469,79 @@ static void regions(OvEngine *e, const OvTrack *t, float *l, float *r, int n) {
             if (g->length - at < g->seamOut) gain *= (float)(g->length - at) / g->seamOut;
             if (fade) gain *= (float)k / n;
             if (e->stopping) gain *= 1.0f - (float)k / n;
+            if (last >= 0) { if (k >= last) break; gain *= (float)(last - k) / FADE; }
             l[k] += source_at(&g->source, frame, 0) * gain;
             r[k] += source_at(&g->source, frame, 1) * gain;
         }
+    }
+}
+
+static void live_regions(const OvEngine *e, const OvTrack *t, const Live *v, float *l, float *r, int n, double quarter, int last) {
+    const OvLaunch *c = launch_of(t, v->id); if (!c || !c->regionCount) return;
+    Pass p = { 0 };
+    while (pass(e, c, v, quarter, n, &p)) regions(e, c->regions, c->regionCount, p.frames - p.from, p.from, l, r, p.to, 0, last);
+}
+/// What a track's recordings play in this block, from the grid or the arrangement, with what they replaced fading out.
+static void recordings(const OvEngine *e, const OvTrack *t, const SlotState *st, float *l, float *r, int n, double quarter) {
+    if (st->live.id == OV_ARRANGEMENT) regions(e, t->regions, t->regionCount, e->position, 0, l, r, n, e->startFade || st->fade == FADE, -1);
+    else live_regions(e, t, &st->live, l, r, n, quarter, -1);
+    if (st->fade <= 0) return;
+    if (st->was.id == OV_ARRANGEMENT) regions(e, t->regions, t->regionCount, e->position, 0, l, r, n, 0, st->fade);
+    else live_regions(e, t, &st->was, l, r, n, quarter, st->fade);
+}
+
+// MARK: the clip grid
+
+/// Samples until the next line where a waiting clip may start; 0 is now. It may name an earlier place when the tempo changes first: ask again there.
+static int64_t until_line(const OvEngine *e, double every) {
+    if (every == 0) return 0;
+    const OvSnapshot *s = e->current; const OvTempo *t = tempo_at(s, e->position);
+    double step = every > 0 ? every : -every * t->beatsPerBar * 4.0 / t->beatUnit, base = every > 0 ? t->quarters : 0;
+    double at = base + (e->position - t->anchor) / t->quarter, next = ceil(at / step - 1.5 / t->quarter / step) * step;
+    int64_t wait = (int64_t)floor((next - at) * t->quarter + NEAR); if (wait < 0) wait = 0;
+    if (t < s->tempos + s->tempoCount - 1 && t[1].from > e->position && e->position + wait > t[1].from) wait = t[1].from - e->position;
+    return wait;
+}
+static void announce(OvEngine *e, int slot) {
+    SlotState *s = &e->slots[slot]; uint32_t h = atomic_load_explicit(&e->launchedHead, memory_order_relaxed);
+    if (h - atomic_load_explicit(&e->launchedTail, memory_order_acquire) >= RING) return;
+    e->launched[h % RING] = (OvLaunched){ e->elapsed, s->live.id, s->live.id > 0 ? e->beats - s->live.start : 0, slot };
+    atomic_store_explicit(&e->launchedHead, h + 1, memory_order_release);
+}
+/// Starts what is due, and shortens the block to the next line anything waits for.
+static int launch(OvEngine *e, int n) {
+    const OvSnapshot *s = e->current;
+    if (!s || !e->playing || e->position < e->gate) return n;
+    double quarter = tempo_at(s, e->position)->quarter;
+    for (int i = 0; i < s->trackCount; i++) {
+        SlotState *st = &e->slots[s->tracks[i].slot]; const OvLaunch *now = launch_of(&s->tracks[i], st->live.id);
+        // Over, or no longer there: silence, not the arrangement.
+        int over = st->live.id > 0 && (!now || (now->once && (st->live.start + now->length - e->beats) * quarter < 0.5));
+        int64_t wait = st->queued ? st->atOnce ? 0 : until_line(e, st->every) : INT64_MAX;
+        if (wait > 0 && wait < n) n = (int)wait;
+        if (wait > 0 && over) { st->live.id = OV_SILENCE; announce(e, s->tracks[i].slot); continue; }
+        if (wait > 0) { if (e->announce && st->live.id != OV_ARRANGEMENT) announce(e, s->tracks[i].slot); continue; }
+        st->was = st->live; st->fade = FADE; st->queued = st->atOnce = 0; st->let_go = 1;
+        st->live = (Live){ st->next, e->beats, 0 }; st->next = OV_NOTHING; announce(e, s->tracks[i].slot);
+    }
+    e->announce = 0;
+    return n;
+}
+/// After a block that played: every clip of the grid moves on.
+static void move_on(OvEngine *e, int n) {
+    const OvSnapshot *s = e->current; double quarter = tempo_at(s, e->position)->quarter;
+    for (int i = 0; i < s->trackCount; i++) {
+        SlotState *st = &e->slots[s->tracks[i].slot];
+        advance(e, launch_of(&s->tracks[i], st->live.id), &st->live, quarter, n);
+        if (st->fade > 0) { advance(e, launch_of(&s->tracks[i], st->was.id), &st->was, quarter, n); st->fade -= n; }
+    }
+    e->beats += n / quarter;
+}
+static void show_live(OvEngine *e) {
+    for (int i = 0; i < OV_MAX_SLOTS; i++) {
+        SlotState *s = &e->slots[i];
+        atomic_store_explicit(&s->shownNow, s->live.id, memory_order_relaxed); atomic_store_explicit(&s->shownNext, s->queued ? s->next : OV_NOTHING, memory_order_relaxed);
+        atomic_store_explicit(&s->shownBeat, s->live.id > 0 && e->playing ? fmax(e->beats - s->live.start, 0) : 0, memory_order_relaxed);
     }
 }
 
@@ -518,10 +672,10 @@ static void block(OvEngine *e, float *const *out, int channels, int from, int n)
         float L[OV_BLOCK] = { 0 }, R[OV_BLOCK] = { 0 };
 
         if (t->kind == OV_TRACK_INSTRUMENT) {
-            listen(e, t, &events, n, content);
+            listen(e, t, &events, n, content, ctx.samplesPerQuarter);
             if (t->instrument.node) run(e, s, &t->instrument, ctx, &events, L, R, n);
         } else if (t->kind == OV_TRACK_AUDIO) {
-            if (content) regions(e, t, L, R, n);
+            if (content) recordings(e, t, st, L, R, n, ctx.samplesPerQuarter);
             hold(t->line, t->wait, L, R, n);
             if (t->monitor) for (int k = 0; k < n; k++) { L[k] += e->monitorBlock[0][k]; R[k] += e->monitorBlock[1][k]; }
         } else if (t->kind == OV_TRACK_BUS) {
@@ -598,7 +752,7 @@ static void block(OvEngine *e, float *const *out, int channels, int from, int n)
     metronome(e, s, clickL, clickR, n); hold(s->clickLine, s->clickWait, clickL, clickR, n);
     for (int k = 0; k < n; k++) { outL[k] += clickL[k]; outR[k] += clickR[k]; }
     if (spatial) for (int c = 0; c < channels && c < used; c++) memcpy(out[c] + from, e->wide[c], n * 4);
-    e->releaseAll = 0; e->startFade = 0; e->liveCount = 0;
+    e->releaseAll = 0; e->cycled = 0; e->startFade = 0; e->liveCount = 0;
 }
 
 void ov_render(OvEngine *e, float *left, float *right, int32_t frames, uint64_t hostTime) { ov_render_many(e, (float *const[]){ left, right }, 2, frames, hostTime); }
@@ -631,16 +785,20 @@ int32_t ov_render_many(OvEngine *e, float *const *out, int32_t channels, int32_t
                 if (s->cycleEnd - e->position < n) n = (int)(s->cycleEnd - e->position);
             }
         }
+        n = launch(e, n);
+        int moves = s && e->playing && e->position >= e->gate;
         block(e, out, channels, done, n);
+        if (moves) move_on(e, n);
         done += n; e->time += n;
         if (e->playing) {
             e->position += n; e->elapsed += n;
             if (e->stopping) { e->playing = e->stopping = 0; e->releaseAll = 1; jumped(e); }
             else if (cycling && e->position == s->cycleEnd) {
-                e->position = e->gate = s->cycleStart; e->startFade = 1; e->releaseAll = 1; jumped(e);
+                e->position = e->gate = s->cycleStart; e->startFade = 1; e->releaseAll = 1; e->cycled = 1; jumped(e);
             }
         }
     }
+    show_live(e);
     static mach_timebase_info_data_t tb; if (!tb.denom) mach_timebase_info(&tb);
     double used = (double)(mach_absolute_time() - began) * tb.numer / tb.denom * 1e-9;
     raise_peak(&e->load, (float)(used * OV_SAMPLE_RATE / frames));
@@ -652,7 +810,8 @@ void ov_reset(OvEngine *e) {
     adopt(e); commands(e);
     e->playing = e->stopping = e->liveCount = 0; e->clickLevel = 0; ov_loudness_clear(&e->loudness);
     memset(e->repeats, 0, sizeof e->repeats);
-    memset(e->slots, 0, sizeof e->slots); e->jumpCount = 0; jumped(e);
+    memset(e->slots, 0, sizeof e->slots); for (int i = 0; i < OV_MAX_SLOTS; i++) e->slots[i].next = OV_NOTHING;
+    show_live(e); e->beats = 0; e->jumpCount = 0; jumped(e);
     memset(e->lowState, 0, sizeof e->lowState);
     if (e->current) { empty(e->current->directLine); empty(e->current->clickLine); empty(e->current->lowLine); }
     if (e->current) for (int i = 0; i < e->current->trackCount; i++) {

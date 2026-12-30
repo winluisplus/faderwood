@@ -25,15 +25,35 @@ public struct ProjectFile: Equatable, Sendable {
         var p = p; p.formatVersion = p.neededFormat
         try e.encode(p).write(to: to, options: .atomic)
     }
-    public func save(_ p: Project) throws { try create(); try write(p, main); try? FileManager.default.removeItem(at: autosave) }
+    /// `keeping` is how many earlier versions stay in the project, for going back.
+    public func save(_ p: Project, keeping: Int = 0) throws { try create(); if keeping > 0 { keep(keeping) }; try write(p, main); try? FileManager.default.removeItem(at: autosave) }
+
+    public struct Version: Equatable, Sendable { public let url: URL, date: Date }
+    var backups: URL { url.appendingPathComponent("Earlier Versions", isDirectory: true) }
+    private static var stamp: DateFormatter { let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH.mm.ss"; f.timeZone = TimeZone(identifier: "UTC"); return f }
+    /// The newest first.
+    public var versions: [Version] {
+        let f = Self.stamp
+        return ((try? FileManager.default.contentsOfDirectory(at: backups, includingPropertiesForKeys: nil)) ?? []).compactMap { u in u.pathExtension == "json" ? f.date(from: u.deletingPathExtension().lastPathComponent).map { Version(url: u, date: $0) } : nil }.sorted { $0.date > $1.date }
+    }
+    public func load(_ v: Version) throws -> Project { try read(v.url) }
+    /// Puts what was saved last with the earlier versions. A failure here never stops the song from being saved.
+    private func keep(_ n: Int) {
+        let fm = FileManager.default, had = versions
+        guard let d = try? Data(contentsOf: main), let on = try? fm.attributesOfItem(atPath: main.path)[.modificationDate] as? Date else { return }
+        if let last = had.first, (try? Data(contentsOf: last.url)) == d { return }
+        try? fm.createDirectory(at: backups, withIntermediateDirectories: true)
+        try? d.write(to: backups.appendingPathComponent(Self.stamp.string(from: on) + ".json"), options: .atomic)
+        for old in versions.dropFirst(n) { try? fm.removeItem(at: old.url) }
+    }
     public func autosave(_ p: Project) throws { try create(); try write(p, autosave) }
     public func discardAutosave() { try? FileManager.default.removeItem(at: autosave) }
 
     private func read(_ u: URL) throws -> Project {
-        struct Version: Decodable { var formatVersion: Int }
+        struct Format: Decodable { var formatVersion: Int }
         let d: Data
         do { d = try Data(contentsOf: u) } catch { throw ProjectError.unreadable("Its project file is missing.") }
-        if let v = try? JSONDecoder().decode(Version.self, from: d), v.formatVersion > Project.newestFormat { throw ProjectError.newerVersion(v.formatVersion) }
+        if let v = try? JSONDecoder().decode(Format.self, from: d), v.formatVersion > Project.newestFormat { throw ProjectError.newerVersion(v.formatVersion) }
         do { var p = try JSONDecoder().decode(Project.self, from: d); p.formatVersion = 1; return p } catch { throw ProjectError.unreadable("Its project file is damaged.") }
     }
     /// `recovered` is true when unsaved work from an earlier session was found.

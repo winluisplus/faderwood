@@ -105,7 +105,7 @@ final class TuneView: PitchView {
                 if abs(n.shift) > 0.3 {         // where it was sung
                     let o = NSBezierPath(roundedRect: r.offsetBy(dx: 0, dy: CGFloat(n.shift) * row).insetBy(dx: 0.5, dy: 0.5), xRadius: 2.5, yRadius: 2.5); color.withAlphaComponent(0.5).setStroke(); o.setLineDash([3, 2], count: 2, phase: 0); o.stroke()
                 }
-                (on ? NSColor.white : n.isChanged ? color : color.blended(withFraction: 0.45, of: Theme.well) ?? color).setFill(); NSBezierPath(roundedRect: r, xRadius: 2.5, yRadius: 2.5).fill()
+                (on ? Theme.text : n.isChanged ? color : color.blended(withFraction: 0.45, of: Theme.well) ?? color).setFill(); NSBezierPath(roundedRect: r, xRadius: 2.5, yRadius: 2.5).fill()
                 let left = max(r.minX, keys); if r.maxX - left > 30 { label(name(n.pitch + n.shift + t), NSRect(x: left + 1, y: r.minY - 15, width: r.maxX - left, height: row), on ? Theme.text : Theme.secondary, Theme.nsValue) }     // above, clear of the line
             }
         }

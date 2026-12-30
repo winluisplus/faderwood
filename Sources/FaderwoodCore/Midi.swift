@@ -1,5 +1,19 @@
 import Foundation
 
+/// How hard a key or pad has to be hit. Changes only what arrives from a controller.
+public enum Touch: String, Codable, CaseIterable, Sendable {
+    case soft = "Soft", normal = "Normal", hard = "Hard", full = "Always loudest"
+    public func velocity(_ v: Int) -> Int {
+        guard v > 0 else { return v }
+        switch self {
+        case .normal: return v
+        case .soft: return min(max(Int((127 * pow(Double(v) / 127, 0.6)).rounded()), 1), 127)
+        case .hard: return min(max(Int((127 * pow(Double(v) / 127, 1.6)).rounded()), 1), 127)
+        case .full: return 127
+        }
+    }
+}
+
 public enum MidiMessage: Equatable, Sendable {
     case noteOn(channel: Int, pitch: Int, velocity: Int), noteOff(channel: Int, pitch: Int)
     case control(channel: Int, number: Int, value: Int), bend(channel: Int, lsb: Int, msb: Int)
@@ -52,6 +66,8 @@ public enum ControlTarget: Codable, Hashable, Sendable {
     case track(UUID, AutomationTarget)
     case instrument(UUID, Int)
     case effect(UUID, Int)
+    case strip(Int, AutomationTarget)       // the first track, the second and so on, in any song
+    case master(AutomationTarget)
 }
 
 public enum KnobScaling {

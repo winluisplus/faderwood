@@ -161,6 +161,26 @@ import FaderwoodDSP
         rig.engine.update(p); try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertTrue(rig.engine.failures.values.first?.contains("Gone") ?? false)
     }
+    /// FLAC holds exactly what the WAV of the same bits holds, and 32 bits hold more than 24.
+    func testExportFormats() async throws {
+        let rig = Rig(); var p = Rig.dry(); p.addTrack(.instrument, instrument: Presets.synths[0].instrument); let id = p.tracks[0].id
+        p.withChannel(id) { $0.clips = [Clip(name: "n", start: 0, length: 3_840, content: .midi([Note(start: 0, length: 1_920, pitch: 60, velocity: 100), Note(start: 960, length: 1_920, pitch: 67, velocity: 90)]))] }
+        rig.engine.update(p); func out(_ f: AudioEngine.ExportFormat) async throws -> URL { let u = rig.folder.appendingPathComponent(f.rawValue + "." + f.fileExtension); try await rig.engine.export(p, from: 0, to: 3_840, format: f, url: u) { _ in }; return u }
+        func whole(_ u: URL, _ k: AVAudioCommonFormat) throws -> ([Int32], AVAudioFile) {
+            let f = try AVAudioFile(forReading: u, commonFormat: k, interleaved: true), b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: 8_192)!; var all: [Int32] = []
+            while f.framePosition < f.length { try f.read(into: b); let n = Int(b.frameLength) * 2; if n == 0 { break }; all += k == .pcmFormatInt16 ? (0..<n).map { Int32(b.int16ChannelData![0][$0]) } : (0..<n).map { b.int32ChannelData![0][$0] } }     // one read can stop short
+            XCTAssertEqual(all.count, Int(f.length) * 2); return (all, f)
+        }
+        for (w, f, k) in [(AudioEngine.ExportFormat.wav16, AudioEngine.ExportFormat.flac16, AVAudioCommonFormat.pcmFormatInt16), (.wav24, .flac24, .pcmFormatInt32)] {
+            let wav = try await out(w), flac = try await out(f), (a, _) = try whole(wav, k), (b, file) = try whole(flac, k)
+            XCTAssertGreaterThan(a.map(abs).max()!, 100); XCTAssertEqual(a, b, f.rawValue); XCTAssertEqual(file.fileFormat.settings[AVFormatIDKey] as? UInt32, kAudioFormatFLAC); XCTAssertEqual(file.fileFormat.sampleRate, 48_000)
+            XCTAssertLessThan(try Data(contentsOf: flac).count, try Data(contentsOf: wav).count * 9 / 10); XCTAssertEqual(try Data(contentsOf: flac).prefix(4), Data("fLaC".utf8))
+            // Bits per sample, from the header every FLAC file begins with.
+            let h = [UInt8](try Data(contentsOf: flac).prefix(42)); XCTAssertEqual((Int(h[20] & 1) << 4 | Int(h[21] >> 4)) + 1, f.bits)
+        }
+        let h = [UInt8](try Data(contentsOf: try await out(.wav32)).prefix(36)); XCTAssertEqual(h[20], 3, "floating point"); XCTAssertEqual(h[34], 32)
+        XCTAssertEqual(AudioEngine.ExportFormat.wav32.with(bits: 16), .wav16); XCTAssertEqual(AudioEngine.ExportFormat.m4a.with(bits: 16), .m4a)
+    }
     func testExportMatchesLivePlaybackAndIsRepeatable() async throws {
         let rig = Rig(); var p = drumProject([Note(start: 0, length: 100, pitch: 36), Note(start: 960, length: 100, pitch: 38)]); p.metronome = true
         p.master.effects = [Effect(.limiter)]; p.tracks[0].sendA = 0.7

@@ -4,11 +4,12 @@ import SwiftUI
 
 /// What the editors with a keyboard down the side share: rows of semitones, bar lines and scrolling.
 class PitchView: StudioView {
+    override var showsLevels: Bool { false }
     let keys: CGFloat = 52, top: CGFloat = 16, row: CGFloat = 13
     var below: CGFloat { 0 }
     var scrollY: CGFloat = 0
     var plot: NSRect { NSRect(x: keys, y: top, width: bounds.width - keys, height: bounds.height - top - below) }
-    override var headX: CGFloat { let v = x(studio.live.tick); return v < keys ? -1 : v }
+    override var headX: CGFloat { let v = x(editorTick); return v < keys ? -1 : v }
     func x(_ t: Int) -> CGFloat { keys + span.x(t) }
     func tick(_ x: CGFloat) -> Int { span.tick(x - keys) }
     func y(_ p: Int) -> CGFloat { top + CGFloat(127 - p) * row - scrollY }
@@ -42,8 +43,8 @@ class PitchView: StudioView {
         g.saveGState(); NSBezierPath(rect: NSRect(x: 0, y: top, width: keys, height: plot.height)).addClip()
         for p in pitch(plot.maxY)...pitch(plot.minY) {
             let black = [1, 3, 6, 8, 10].contains(p % 12), lit = studio.held.contains(p)
-            (lit ? color : black ? Theme.well : Theme.text).setFill(); NSRect(x: 0, y: y(p), width: keys - 1, height: row - 0.5).fill()
-            if p % 12 == 0 { label(pitchName(p), NSRect(x: 26, y: y(p) - 1, width: 26, height: row), Theme.well, Theme.nsValue) }
+            (lit ? color : black ? Theme.ink : Theme.paper).setFill(); NSRect(x: 0, y: y(p), width: keys - 1, height: row - 0.5).fill()
+            if p % 12 == 0 { label(pitchName(p), NSRect(x: 26, y: y(p) - 1, width: 26, height: row), Theme.ink, Theme.nsValue) }
         }
         g.restoreGState()
     }
@@ -81,9 +82,9 @@ final class PianoRollView: PitchView {
         g.saveGState(); NSBezierPath(rect: plot).addClip()
         for n in notes where n.start >= 0 {
             let r = rect(n, c), on = studio.selectedNotes.contains(n.id), shade = CGFloat(n.velocity) / 127
-            (on ? NSColor.white : color.blended(withFraction: 0.5 * (1 - shade), of: Theme.well) ?? color).setFill()
+            (on ? Theme.isLight ? Theme.ink : .white : color.blended(withFraction: 0.5 * (1 - shade), of: Theme.well) ?? color).setFill()
             let shape = NSBezierPath(roundedRect: r, xRadius: 2.5, yRadius: 2.5); shape.fill()
-            if r.width > 26 { label(pitchName(n.pitch), r.insetBy(dx: 4, dy: -1), Theme.well, Theme.nsValue) }
+            if r.width > 26 { label(pitchName(n.pitch), r.insetBy(dx: 4, dy: -1), on && Theme.isLight ? Theme.paper : Theme.ink, Theme.nsValue) }
         }
         if let b = band { Theme.accent.withAlphaComponent(0.15).setFill(); b.fill(); Theme.accent.setStroke(); NSBezierPath(rect: b).stroke() }
         g.restoreGState()
@@ -92,7 +93,7 @@ final class PianoRollView: PitchView {
         Theme.panel.setFill(); NSRect(x: 0, y: base, width: bounds.width, height: velocity).fill(); Theme.line.setFill(); NSRect(x: 0, y: base, width: bounds.width, height: 1).fill()
         for n in notes where n.start >= 0 {
             let q = x(c.start + n.start); guard q >= keys else { continue }
-            let h = CGFloat(n.velocity) / 127 * (velocity - 12); (studio.selectedNotes.contains(n.id) ? .white : color).setFill()
+            let h = CGFloat(n.velocity) / 127 * (velocity - 12); (studio.selectedNotes.contains(n.id) ? Theme.text : color).setFill()
             NSRect(x: q, y: bounds.height - h - 2, width: 2, height: h).fill(); NSBezierPath(ovalIn: NSRect(x: q - 2, y: bounds.height - h - 5, width: 6, height: 6)).fill()
         }
         drawKeys(g, color)
@@ -160,6 +161,7 @@ final class PianoRollView: PitchView {
 
 /// Drum grid. Click or drag to paint steps; drag up or down on a lit step with Option to change how hard it hits.
 final class StepView: StudioView {
+    override var showsLevels: Bool { false }
     private let names: CGFloat = 118, top: CGFloat = 16
     private var painting: Bool?, shaping: (Int, Int, CGFloat, Int)?
     init(_ s: Studio) { super.init(s, span: s.editorSpan) }
@@ -168,8 +170,8 @@ final class StepView: StudioView {
     private var pattern: DrumPattern? { if case .pattern(let p)? = clip?.content { return p }; return nil }
     private var cell: CGSize { let p = pattern; return CGSize(width: (bounds.width - names - 10) / CGFloat(max(p?.stepCount ?? 16, 1)), height: min((bounds.height - top - 4) / CGFloat(max(p?.lanes.count ?? 1, 1)), 30)) }
     override var headX: CGFloat {
-        guard let c = clip, let p = pattern, studio.live.tick >= c.start, studio.live.tick < c.end else { return -1 }
-        return names + CGFloat((studio.live.tick - c.start + c.loopPhase) % p.ticks) / CGFloat(DrumPattern.stepTicks) * cell.width
+        guard let c = clip, let p = pattern, editorTick >= c.start, editorTick < c.end else { return -1 }
+        return names + CGFloat((editorTick - c.start + c.loopPhase) % p.ticks) / CGFloat(DrumPattern.stepTicks) * cell.width
     }
     override func draw(_ d: NSRect) {
         guard let p = pattern, let c = clip else { return }
@@ -226,7 +228,7 @@ struct EditorPanel: View {
                         if studio.showScore { ScoreControls(clip: c) } else {
                         Picker("Grid", selection: $studio.grid) { ForEach(Self.grids, id: \.1) { Text($0.0).tag($0.1) } }.frame(width: 140)
                         Labelled("Strength", $studio.strength); Labelled("Swing", $studio.noteSwing)
-                        Button("Quantize") { studio.quantize() }.disabled(studio.grid == 0).help("Move notes to the grid (Q)")
+                        Button("Quantize") { studio.quantize() }.disabled(studio.grid == 0).help(studio.hint("Move notes to the grid", .quantize))
                         }
                     }
                     if studio.showScore { Hosted { ScoreView($0) } } else { Hosted { PianoRollView($0) } }
@@ -242,8 +244,10 @@ struct EditorPanel: View {
                 }
             }.controlSize(.small).font(Theme.body)
         } else {
-            EmptyState(icon: "pianokeys", title: "No clip is open", detail: "Double-click a clip to edit it, or double-click an empty part of an instrument track to make one.",
-                       action: studio.track?.playsNotes == true ? ("New Clip at Playhead", { studio.newClip(on: studio.selectedTrack!, at: studio.live.tick) }) : nil)
+            if studio.showsGrid { EmptyState(icon: "pianokeys", title: "No clip is open", detail: "Double-click a clip in the grid to edit it, or double-click an empty cell of an instrument track to make one.",
+                                             action: studio.track?.playsNotes == true ? ("New Clip", { let t = studio.selectedTrack!; var s = 0; while studio.project[Cell(t, s)] != nil { s += 1 }; if s < Project.mostScenes { studio.newCell(Cell(t, s)) } }) : nil) }
+            else { EmptyState(icon: "pianokeys", title: "No clip is open", detail: "Double-click a clip to edit it, or double-click an empty part of an instrument track to make one.",
+                       action: studio.track?.playsNotes == true ? ("New Clip at Playhead", { studio.newClip(on: studio.selectedTrack!, at: studio.live.tick) }) : nil) }
         }
     }
 }

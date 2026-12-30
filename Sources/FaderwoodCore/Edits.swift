@@ -12,10 +12,14 @@ extension Project {
     }
     public func channel(_ id: UUID) -> Track? { channels.first { $0.id == id } }
 
-    public func clip(_ id: UUID) -> Clip? { for t in tracks { if let c = t.clips.first(where: { $0.id == id }) { return c } }; return nil }
-    public func track(ofClip id: UUID) -> Track? { tracks.first { $0.clips.contains { $0.id == id } } }
+    /// Finds a clip in the arrangement or the clip grid.
+    public func clip(_ id: UUID) -> Clip? { for t in tracks { if let c = t.clips.first(where: { $0.id == id }) ?? t.grid?.values.first(where: { $0.id == id }) { return c } }; return nil }
+    public func track(ofClip id: UUID) -> Track? { tracks.first { $0.clips.contains { $0.id == id } || $0.grid?.values.contains { $0.id == id } == true } }
     public mutating func withClip(_ id: UUID, _ body: (inout Clip) -> Void) {
-        for t in tracks.indices { if let c = tracks[t].clips.firstIndex(where: { $0.id == id }) { body(&tracks[t].clips[c]); return } }
+        for t in tracks.indices {
+            if let c = tracks[t].clips.firstIndex(where: { $0.id == id }) { body(&tracks[t].clips[c]); return }
+            if let k = tracks[t].grid?.first(where: { $0.value.id == id })?.key { body(&tracks[t].grid![k]!); return }
+        }
     }
 
     @discardableResult
@@ -38,6 +42,7 @@ extension Project {
         t.instrument?.id = UUID()
         for k in t.effects.indices { t.effects[k].id = UUID() }
         for k in t.clips.indices { t.clips[k] = t.clips[k].copy(at: t.clips[k].start) }
+        t.grid = t.grid?.mapValues { $0.copy(at: 0) }
         tracks.insert(t, at: i + 1)
         return t.id
     }

@@ -36,12 +36,13 @@ final class SnapshotBox {
         return UnsafePointer(p)
     }
 
-    struct Options { var metronome = true, monitoring = true, cycle = true, audibleOnly: UUID?, layout = OV_SPATIAL_7_1_4 }
+    struct Options { var clickLevel: Float = 0.35, metronome = true, monitoring = true, cycle = true, audibleOnly: UUID?, layout = OV_SPATIAL_7_1_4 }
 
-    init(_ p: Project, slots: [UUID: Int], nodes: [UUID: RuntimeNode], audio: (AudioContent) -> AudioSource?, delays: DelayPlan, line: (String, Int) -> DelayLine?, options: Options = Options()) {
+    init(_ p: Project, slots: [UUID: Int], nodes: [UUID: RuntimeNode], audio: (AudioContent) -> AudioSource?, delays: DelayPlan, line: (String, Int) -> DelayLine?, options: Options = Options(), number: (UUID) -> Int64 = { _ in 0 }) {
         raw = .allocate(capacity: 1); raw.initialize(to: OvSnapshot())
         var tracks: [OvTrack] = [], objects: [UUID: Int] = [:]
         for (i, o) in p.spatialObjects.enumerated() where objects[o.channel] == nil { objects[o.channel] = i }
+        let steady = p.steady
         for t in p.channels {
             guard let slot = slots[t.id] else { continue }
             var o = OvTrack()
@@ -83,15 +84,18 @@ final class SnapshotBox {
             o.fxCount = Int32(fx.count)
 
             var notes: [OvNote] = [], regions: [OvRegion] = []
-            for c in t.clips where !c.muted {
-                if case .audio(let a) = c.content {
+            func pieces(_ c: Clip, _ a: AudioContent, _ p: Project) -> [OvRegion] {
+                var regions: [OvRegion] = []
                     let fades = (Int64(a.fadeIn * sampleRate), Int64(a.fadeOut * sampleRate))
                     for k in p.audioPieces(c) {
                         guard let s = audio(k.content) else { continue }
                         keep.append(s)
                         regions.append(OvRegion(start: k.start, length: k.length, offset: k.offset, fadeIn: fades.0, fadeOut: fades.1, into: k.into, whole: k.whole, seamIn: k.seamIn, seamOut: k.seamOut, gain: Float(pow(10, k.content.gain / 20)), source: s.raw))
                     }
-                } else {
+                return regions
+            }
+            for c in t.clips where !c.muted {
+                if case .audio(let a) = c.content { regions += pieces(c, a, p) } else {
                     for n in c.soundingNotes {
                         let start = p.samples(c.start + n.start)
                         notes.append(OvNote(start: start, length: p.samples(c.start + n.start + n.length) - start, pitch: UInt8(clamping: n.pitch), velocity: UInt8(clamping: n.velocity)))
@@ -101,6 +105,15 @@ final class SnapshotBox {
             notes.sort { $0.start < $1.start }
             o.notes = store(notes); o.noteCount = Int32(notes.count)
             o.regions = store(regions); o.regionCount = Int32(regions.count)
+            let launches = t.slots.values.filter { !$0.muted }.map { c in
+                var l = OvLaunch(); l.id = number(c.id); l.length = p.beats(c); l.once = c.once == true ? 1 : 0
+                if case .audio(let a) = c.content { let r = pieces(c, a, steady); l.regions = store(r); l.regionCount = Int32(r.count) } else {
+                    let n = c.soundingNotes.map { OvBeatNote(start: Double($0.start) / Double(ticksPerQuarter), length: Double($0.length) / Double(ticksPerQuarter), pitch: UInt8(clamping: $0.pitch), velocity: UInt8(clamping: $0.velocity)) }
+                    l.notes = store(n); l.noteCount = Int32(n.count)
+                }
+                return l
+            }
+            o.launches = store(launches); o.launchCount = Int32(launches.count)
             func curve(_ a: AutomationTarget) -> OvCurve {
                 let pts = (t.automation[a.rawValue] ?? []).map { OvPoint(position: p.samples($0.tick), value: Float([.pan, .placeX, .placeY].contains(a) ? $0.value * 2 - 1 : $0.value)) }
                 return OvCurve(points: store(pts), count: Int32(pts.count))
@@ -120,7 +133,7 @@ final class SnapshotBox {
         raw.pointee.cycleOn = p.cycle.on && options.cycle ? 1 : 0
         let tempos = p.tempoSections.map { OvTempo(from: $0.from, anchor: $0.anchor, beat: $0.beat, quarter: $0.quarter, quarters: $0.quarters, beatsPerBar: Int32($0.beatsPerBar), beatUnit: Int32($0.beatUnit)) }
         raw.pointee.tempos = store(tempos); raw.pointee.tempoCount = Int32(tempos.count)
-        raw.pointee.metronome = p.metronome && options.metronome ? 1 : 0; raw.pointee.metronomeLevel = 0.35
+        raw.pointee.metronome = p.metronome && options.metronome ? 1 : 0; raw.pointee.metronomeLevel = options.clickLevel
     }
     deinit { for f in free { f() }; raw.deallocate() }
 

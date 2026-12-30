@@ -9,9 +9,11 @@ extension Studio {
     func startRecording() async {
         guard !isRecording, mastering == nil else { return }
         cancelSampling(); stopPreview()
-        var tracks = project.tracks.filter(\.armed)
-        if tracks.isEmpty, let t = track, t.kind == .audio || t.playsNotes { tracks = [t] }
-        guard !tracks.isEmpty else { notice = Notice(text: "Add a track to record on first."); return }
+        // Launching clips is something to record too, so the grid needs no track to be armed.
+        var tracks = project.tracks.filter(\.armed), grid = showsGrid || isLaunched
+        if tracks.isEmpty, !grid, let t = track, t.kind == .audio || t.playsNotes { tracks = [t] }
+        grid = grid && project.tracks.contains { !$0.slots.isEmpty }
+        guard !tracks.isEmpty || grid else { notice = Notice(text: "Add a track to record on first."); return }
         let audio = tracks.filter { $0.kind == .audio }
         if !audio.isEmpty {
             if !input.isOpen { guard await openInput() else { return } }
@@ -30,7 +32,7 @@ extension Studio {
         let c = project.cycle
         recordClock = RecordClock(start: project.samples(recordStart), cycle: c.on ? (project.samples(c.start), project.samples(c.end)) : nil)
         takeTracks = tracks.map(\.id); recordedAutomation = [:]
-        flush()
+        flush(); _ = engine.takeLaunched(); launches = grid ? [] : nil
         midi.beginRecording(slots: Set(tracks.filter(\.playsNotes).map { engine.slot($0.id) }), latency: engine.listeningLatency)
         isRecording = true
         play(countIn: punchIn ? 0 : project.countInBars)
@@ -43,13 +45,18 @@ extension Studio {
         let hasAudio = takeTracks.contains { project.channel($0)?.kind == .audio }
         var take: AudioInput.Take?
         if hasAudio { do { take = try input.endTake() } catch { notice = Notice(text: "The recording stopped early: \(error.localizedDescription) What was captured is kept in the project folder.", isError: true) } }
+        if launches != nil { launches! += engine.takeLaunched() }; let launched = launches ?? []; launches = nil
         engine.stop(); isPlaying = false; isRecording = false; recordClock = nil; flush()      // the track is heard again
 
+        var written: Set<UUID> = []
         edit("Recording") { p in
             for id in takeTracks {
                 guard let r = notes[engine.slot(id)] else { continue }
-                Self.add(r.notes(clock, project: p), to: id, in: &p)
+                var made = r.notes(clock, project: p)
+                if options.tidyNotes > 0 { for i in made.indices { let q = p.quantized(made[i].start, grid: options.tidyNotes); made[i].start = p.cycle.on && made[i].start < p.cycle.end && q >= p.cycle.end ? p.cycle.start : q } }
+                Self.add(made, to: id, in: &p)
             }
+            if launched.contains(where: { $0.clip != Project.arrangement }) { written = p.write(launched, from: recordStart, length: elapsed) }
             for (_, r) in recordedAutomation { p.writeAutomation(r.0, r.1, recorded: r.2) }
         }
         if let take {
@@ -57,6 +64,8 @@ extension Studio {
             let host = Double(take.hostTime), began = elapsed - Int64((Double(now) - host) * Self.hostToSeconds * sampleRate) + Int64(preferences.recordingOffset / 1000 * sampleRate)
             finish(take, began: began, until: elapsed, clock: clock, on: takeTracks.filter { project.channel($0)?.kind == .audio })
         }
+        if !written.isEmpty { backToArrangement(); selectedClips = written; notice = Notice(text: "What you launched is in the arrangement now.", action: "Show Arrangement") { [weak self] in self?.showGrid = false; self?.notice = nil } }
+        if options.staysWhereItStopped, !project.cycle.on { live.tick = max(live.tick, recordStart); engine.seek(live.tick); return }
         live.tick = project.cycle.on ? project.cycle.start : recordStart; engine.seek(live.tick)
     }
     static let hostToSeconds: Double = { var t = mach_timebase_info_data_t(); mach_timebase_info(&t); return Double(t.numer) / Double(t.denom) * 1e-9 }()

@@ -167,6 +167,7 @@ extension Project {
         guard tempo != old.tempo || tempoChanges != old.tempoChanges else { return }
         let new = self
         for t in tracks.indices { for c in tracks[t].clips.indices where tracks[t].clips[c].isAudio { let k = tracks[t].clips[c]; tracks[t].clips[c] = new.placed(k, at: k.start, from: old) } }
+        for t in tracks.indices { for (k, c) in tracks[t].grid ?? [:] where c.isAudio { tracks[t].grid![k] = new.placed(c, at: 0, from: old) } }
     }
     mutating func tidyChanges() {
         func limited(_ v: Double) -> Double { v.isFinite ? min(max(v, Self.tempoRange.lowerBound), Self.tempoRange.upperBound) : 120 }

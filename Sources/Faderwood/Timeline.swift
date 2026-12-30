@@ -39,17 +39,26 @@ class StudioView: NSView {
     init(_ s: Studio, span: TimelineView_State? = nil) {
         studio = s; self.span = span ?? s.timeline; super.init(frame: .zero); wantsLayer = true; clipsToBounds_()
         head.backgroundColor = Theme.playhead.cgColor; head.zPosition = 10; layer?.addSublayer(head)
-        s.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in self?.needsDisplay = true }.store(in: &links)
+        s.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in self?.refresh() }.store(in: &links)
         self.span.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in self?.needsDisplay = true; self?.moveHead() }.store(in: &links)
         s.live.frame.sink { [weak self] _ in self?.moveHead(); if s.isRecording { self?.needsDisplay = true } }.store(in: &links)
     }
     required init?(coder: NSCoder) { fatalError() }
+    /// Whether it draws anything that a knob or fader changes. If not, it isn’t drawn again for each step of one.
+    var showsLevels: Bool { true }
+    private var seen = -1
+    func refresh() { if showsLevels || seen != studio.changes { seen = studio.changes; needsDisplay = true } }
     private func clipsToBounds_() { layer?.masksToBounds = true }
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
     override func layout() { super.layout(); moveHead() }
     var headX: CGFloat { span.x(studio.live.tick) }
+    /// The playhead inside the open clip. A clip of the grid has one of its own, and none while it isn’t playing.
+    var editorTick: Int {
+        guard let id = studio.openClip, let c = studio.project.cell(of: id) else { return studio.live.tick }
+        let l = studio.lives[c.track]; return l?.now == id && studio.isPlaying ? Int(l!.beat * Double(ticksPerQuarter)) : -1_000_000
+    }
     func moveHead() {
         let x = headX
         CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -75,6 +84,7 @@ class StudioView: NSView {
 final class RulerView: StudioView {
     private var drag: (kind: Int, tick: Int, cycle: Cycle)?, moving: (tick: Int, before: Project, x: CGFloat, moved: Bool)?, ending: (tick: Int, before: Project)?
     private let band: CGFloat = 13
+    override var showsLevels: Bool { false }
     private var popover: NSPopover?
     /// Taller by one row when the song has tempo or signature changes.
     static func height(_ p: Project) -> CGFloat { Theme.rulerHeight + (p.changeTicks.isEmpty ? 0 : Theme.changesHeight) }
@@ -161,7 +171,7 @@ final class RulerView: StudioView {
     }
     private func editChange(_ tick: Int) {
         guard window?.isVisible == true, let r = markers().first(where: { $0.tick == tick })?.rect else { return }
-        let o = NSPopover(); o.behavior = .transient; o.appearance = NSAppearance(named: .darkAqua)
+        let o = NSPopover(); o.behavior = .transient; o.appearance = Theme.appearance
         o.contentViewController = NSHostingController(rootView: ChangeEditor(existing: tick) { [weak o] in o?.close() }.environmentObject(studio))
         popover = o; o.show(relativeTo: r.intersection(bounds).isEmpty ? NSRect(x: 0, y: r.minY, width: 4, height: r.height) : r.intersection(bounds), of: self, preferredEdge: .maxY)
     }
@@ -189,6 +199,7 @@ final class TracksView: StudioView {
 
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if let w = window { Keys.window = w; w.initialFirstResponder = self; DispatchQueue.main.async { w.makeFirstResponder(self) } } }   // not the tempo field, which would swallow shortcuts
 
+    override var showsLevels: Bool { !studio.automationShown.isEmpty }
     /// Track rows: automation, when shown, sits below its track.
     static func height(_ s: Studio, _ t: Track) -> CGFloat { Theme.rowHeight + (s.automationShown[t.id] != nil ? Theme.laneHeight : 0) }
     private func rows() -> [(Track, CGFloat)] { var y: CGFloat = 0; return studio.project.tracks.map { t in defer { y += Self.height(studio, t) }; return (t, y) } }
@@ -236,9 +247,9 @@ final class TracksView: StudioView {
         let ink = color.blended(withFraction: 0.65, of: .white) ?? .white
         switch c.content {
         case .audio(let a):
-            if a.files.contains(where: studio.engine.missingFiles.contains) { label("File missing. Right-click to locate it.", inner.insetBy(dx: 6, dy: 10), Theme.text) }
+            if a.files.contains(where: studio.engine.missingFiles.contains) { label("File missing. Right-click to locate it.", inner.insetBy(dx: 6, dy: 10), Theme.paper) }
             else { drawWave(a, c, inner, ink) }
-            if studio.engine.hasFailed(c, in: studio.project) { label("Couldn’t change pitch or time. Check the free disk space.", inner.insetBy(dx: 6, dy: 10), Theme.text) }
+            if studio.engine.hasFailed(c, in: studio.project) { label("Couldn’t change pitch or time. Check the free disk space.", inner.insetBy(dx: 6, dy: 10), Theme.paper) }
         case .midi, .pattern:
             let notes = c.soundingNotes; guard let lo = notes.map(\.pitch).min(), let hi = notes.map(\.pitch).max() else { break }
             let span = CGFloat(max(hi - lo, 11) + 1), h = max(inner.height / span, 2); ink.setFill()
@@ -253,7 +264,7 @@ final class TracksView: StudioView {
             for k in studio.project.audioPieces(c).dropFirst() where !k.isRepeat { Theme.well.withAlphaComponent(0.6).setFill(); NSRect(x: t.x(studio.project.ticks(k.start)).rounded(), y: inner.minY, width: 1, height: inner.height).fill() }
         }
         let name = (c.loopLength != nil && !c.isPattern ? "↻ " : "") + (c.muted ? "Muted: " : "") + c.name + changes(c)
-        let left = max(r.minX, 0); label(name, NSRect(x: left + 5, y: r.minY + 1, width: max(r.maxX - left - 8, 0), height: 14), Theme.well, Theme.nsStrong)
+        let left = max(r.minX, 0); label(name, NSRect(x: left + 5, y: r.minY + 1, width: max(r.maxX - left - 8, 0), height: 14), Theme.ink, Theme.nsStrong)
         if on { Theme.text.setStroke(); let o = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4); o.lineWidth = 1; o.stroke() }
     }
     /// What was done to a recording, after its name.
@@ -374,6 +385,7 @@ final class TracksView: StudioView {
         let inside = s.live.tick > c.start && s.live.tick < c.end
         var items: [(String, Bool, () -> Void)?] = [
             ("Open in Editor", true, { s.open(c.id) }), ("Rename…", true, { Commands.rename(s, c) }), nil,
+            ("Copy to Clip Grid", s.options.workspace == .pro, { s.copyToGrid(s.selectedClips) }),
             ("Split at Playhead", inside, { s.splitAtPlayhead() }), ("Duplicate", true, { s.duplicateClips() }),
             (c.loopLength == nil ? "Loop to 4×" : "Stop Looping", !c.isPattern, { s.edit("Loop") { if c.loopLength == nil { $0.loopClip(c.id, to: $0.end(of: c, times: 4)) } else { $0.unloopClip(c.id) } } }),
             (c.muted ? "Unmute" : "Mute", true, { let ids = s.selectedClips; s.edit("Mute Clip") { p in for i in ids { p.withClip(i) { $0.muted = !c.muted } } } })]
@@ -416,5 +428,5 @@ struct Hosted<V: StudioView>: NSViewRepresentable {
     let make: (Studio) -> V
     var resized: ((CGFloat) -> Void)? = nil
     func makeNSView(context: Context) -> V { make(studio) }
-    func updateNSView(_ v: V, context: Context) { v.needsDisplay = true }
+    func updateNSView(_ v: V, context: Context) { v.refresh() }
 }

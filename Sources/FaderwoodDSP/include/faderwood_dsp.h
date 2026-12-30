@@ -45,6 +45,19 @@ typedef struct { int64_t from; double anchor, beat, quarter, quarters; int32_t b
 typedef struct { int64_t position; float value; } OvPoint;
 typedef struct { const OvPoint *points; int32_t count; } OvCurve;
 
+/// A clip of the grid. It keeps time in quarter notes of its own, so it goes round in time whatever the tempo does.
+typedef struct { double start, length; uint8_t pitch, velocity; } OvBeatNote;
+typedef struct {
+    int64_t id;                     // over 0
+    double length; int32_t once;    // once: stops at its end instead of starting over
+    const OvBeatNote *notes; int32_t noteCount;       // sorted by start
+    const OvRegion *regions; int32_t regionCount;     // counted from the start of the clip
+} OvLaunch;
+/// What a track plays instead of a clip of the grid.
+#define OV_ARRANGEMENT 0
+#define OV_SILENCE -1
+#define OV_NOTHING -2
+
 typedef struct {
     OvSource source;
     uint8_t lowKey, highKey, lowVelocity, highVelocity;
@@ -75,6 +88,7 @@ typedef struct {
     int32_t audible, monitor;
     const OvNote *notes; int32_t noteCount;       // sorted by start
     const OvRegion *regions; int32_t regionCount;
+    const OvLaunch *launches; int32_t launchCount;
     OvCurve volumeCurve, panCurve, sendCurves[2];
     /// Samples by which clips (on a bus: its output) wait for slower plug-ins elsewhere. Live input never waits.
     int32_t wait; OvDelay *line;
@@ -122,6 +136,16 @@ OvClock ov_clock(OvEngine *e);
 /// Any non-audio thread. slot < 0 addresses every track.
 void ov_midi(OvEngine *e, int32_t slot, uint8_t status, uint8_t data1, uint8_t data2);
 void ov_panic(OvEngine *e);
+
+/// Has a track play a clip of the grid, OV_SILENCE or OV_ARRANGEMENT from the next line on. `every` is the distance between lines: over 0 in
+/// quarter notes, under 0 in bars, and 0 is at once. While the song stands still it waits and starts together with the song.
+void ov_launch(OvEngine *e, int32_t slot, int64_t id, double every);
+/// What a track plays now, what comes next (OV_NOTHING when nothing waits) and how many quarter notes into the clip it is.
+typedef struct { int64_t now, next; double beat; } OvLive;
+OvLive ov_live(OvEngine *e, int32_t slot);
+/// Every start and stop while the song played, `elapsed` samples after play and `beat` quarter notes into the clip. One consumer thread; at most 1024 are kept.
+typedef struct { int64_t elapsed, id; double beat; int32_t slot; } OvLaunched;
+int32_t ov_take_launched(OvEngine *e, OvLaunched *out, int32_t most);
 
 /// Note repeat. A held note plays again on every line of a grid this many quarter notes apart; 0 lets go of them all.
 /// The grid is the song's while it plays, and otherwise starts with the first note held.

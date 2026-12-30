@@ -5,6 +5,7 @@ import SwiftUI
 
 /// The timing of a recording. Click to pin a moment, then drag it: only the parts on either side of it stretch.
 final class TimingView: StudioView {
+    override var showsLevels: Bool { false }
     private struct Drag { let frame: Double, piece: Int, x: CGFloat, before: Clip, isNew: Bool; var moved = false }
     private var drag: Drag?
     private let top: CGFloat = 16

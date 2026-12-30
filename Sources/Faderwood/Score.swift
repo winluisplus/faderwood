@@ -61,6 +61,7 @@ struct ScoreControls: View {
 
 /// The open clip as sheet music. Click a note to choose it, drag it up or down, double-click an empty place to add one.
 final class ScoreView: StudioView {
+    override var showsLevels: Bool { false }
     private var layout_: ScoreLayout?, key: (Project, UUID, Int, CGFloat)?, scrollY: CGFloat = 0, followed = -1
     private enum Drag { case none, move(CGPoint, [Note], ScoreLayout.Mark, Int), select(CGPoint, Set<UUID>) }
     private var drag = Drag.none, band: NSRect?
@@ -82,7 +83,7 @@ final class ScoreView: StudioView {
 
     override func moveHead() {
         CATransaction.begin(); CATransaction.setDisableActions(true); defer { CATransaction.commit() }
-        guard let l = drawn, let h = l.head(studio.live.tick) else { head.isHidden = true; return }
+        guard let l = drawn, let h = l.head(editorTick) else { head.isHidden = true; return }
         let t = l.lines[h.line]
         if studio.isPlaying, h.line != followed { followed = h.line; if t.top < scrollY || t.top + t.height > scrollY + bounds.height { scrollY = min(max(t.top - 6, 0), limit); needsDisplay = true } }
         head.isHidden = false; head.frame = CGRect(x: (h.x + Self.side).rounded(), y: t.top - scrollY + 6 + t.staves[0] - 14, width: 1, height: t.staves.last! - t.staves[0] + l.sp * 4 + 28)

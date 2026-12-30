@@ -4,7 +4,7 @@
 microphone, lay down a beat, record over it, and mix it into a finished song. It's free,
 it's open source, and if you have used Logic Pro you will find your way around quickly.
 
-[Get started](#get-started) · [Sample like on an MPC](#sample-like-on-an-mpc) · [Mix in spatial audio](#mix-in-spatial-audio) · [Play it with an AKAI MPK](#play-it-with-an-akai-mpk) · [Shortcuts](#shortcuts) · [Free sounds](#free-sounds) · [Help out](#help-out)
+[Get started](#get-started) · [Sample like on an MPC](#sample-like-on-an-mpc) · [Mix in spatial audio](#mix-in-spatial-audio) · [Play clips live](#play-clips-live-in-pro) · [Connect your controller](#connect-your-controller) · [Shortcuts](#shortcuts) · [Free sounds](#free-sounds) · [Help out](#help-out)
 
 ![A song in Faderwood: drums, piano, guitar, bass and lead on the timeline, with the piano roll open below](docs/studio.png)
 
@@ -18,8 +18,8 @@ play the pieces back as a beat.
 
 - **Record straight into a pad.** Hold it while you sing and let go to stop. The silence around
   your sound is trimmed for you.
-- **Start with ten sample packs.** House, techno, boom bap, trap, studio drums, Latin percussion,
-  tabla and more: 160 sounds that come with the app, ready on the pads.
+- **Start with eleven sample packs.** 808, house, techno, boom bap, trap, studio drums, Latin percussion,
+  tabla and more: 176 sounds that come with the app, ready on the pads.
 - **Chop it.** Spread one recording over the pads, at each hit or in equal parts.
 - **Play it your way.** Use your controller's pads or keys, the mouse, or the computer keyboard.
   One sample can also be spread over a whole keyboard and played as a melody.
@@ -53,6 +53,22 @@ everything else here.
 
 <sub>Dolby Atmos is a trademark of Dolby Laboratories. Faderwood isn't made or checked by Dolby.</sub>
 
+## Play clips live in Pro
+
+Pro is a second workspace inside Faderwood, made for bigger sessions. It adds a grid of clips you start
+whenever you like, always in time, and a row of devices for each track.
+
+![The clip grid: tracks side by side, clips in rows, and the devices of a track below](docs/pro.png)
+
+- **Start clips and scenes.** One click starts a clip, and one starts a whole row. They wait for the next
+  bar, or for the step you choose.
+- **Use your pads.** An outline shows which clips are on them.
+- **Record what you play.** Press **R**, launch clips, and the performance is written on the timeline.
+- **See the whole sound.** Instrument and effects sit side by side, in the order the sound passes through them.
+
+Choose **Pro** in the welcome tour, or in **Settings > General**. **Tab** switches between the timeline and
+the grid. Your songs work in both workspaces. [How the clip grid works](#use-the-clip-grid)
+
 ## Build a beat
 
 Click steps into the drum grid, or play them on your pads. There are four drum kits built
@@ -80,6 +96,16 @@ and pan changes on the timeline, or record them by turning a knob.
 unzip it and open it with **File > Open**. It's a short house track with drums, piano and sub
 bass, so you can see how a whole song is put together. [More about it](Examples/README.md)
 
+## Play an 808
+
+Open **808** in the Library and click **808 Set**. Your pads get sixteen 808 drums, and your keys get
+a tuned 808 bass. Hold one key and press another to glide between them.
+
+- Ten basses, from clean and long to distorted and fuzzy. Each one is in tune across the keys.
+- Set how slowly it glides with **Glide**, and whether every note glides with **Glide when**.
+- All of it was made from scratch for Faderwood, so you can use it in any song, free or sold,
+  without credit. No recording of the original machine is in it, and Roland has no part in it.
+
 ## Everything in the box
 
 - Audio, instrument and drum tracks, with looping, trimming, splitting, fades and gain
@@ -96,12 +122,16 @@ bass, so you can see how a whole song is put together. [More about it](Examples/
 - A 16-pad sampler that records from your microphone, chops, reverses, loops and tunes
 - EQ, compressor, drive, chorus, delay, reverb and limiter
 - Mastering with a multiband compressor, stereo width, a maximizer and loudness meters
-- 110 synth sounds, four drum kits, the 220 sounds of the Roland set that comes with every Mac, and
+- 120 synth sounds, four drum kits, the 220 sounds of the Roland set that comes with every Mac, and
   over 100 free instruments to download
 - Audio Unit instruments and effects that follow the song's tempo, SFZ instruments and SoundFonts
 - Plug-in delay compensation that keeps tracks in time without holding back what you play live
 - Mixing in three dimensions, heard on headphones or surround speakers, with export to 7.1.4 and Atmos masters
-- Autosave, recovery after a crash, and export to WAV or M4A, whole or track by track
+- A Pro workspace with a clip grid, scenes and a device row
+- Four themes, your own shortcuts, and settings for recording, pads, saving and export
+- Built-in help you can search from the Mac's Help menu
+- Autosave, recovery after a crash, earlier versions of every song, and export to WAV (16, 24 or 32-bit), FLAC (16 or 24-bit)
+  or M4A, whole or track by track
 
 ## Get started
 
@@ -116,6 +146,9 @@ bass, so you can see how a whole song is put together. [More about it](Examples/
      **Open Anyway**.
    - **macOS 13 or 14:** right-click Faderwood in Applications, choose **Open**, then **Open**
      again.
+
+The first time it opens, a one-minute animated tour shows what Faderwood can do. To see it again,
+choose **Help > Welcome Tour**.
 
 macOS asks for the microphone the first time you use an audio input.
 
@@ -132,17 +165,32 @@ open build/Faderwood.app
 
 `scripts/build-dmg.sh` makes the disk image.
 
-## Play it with an AKAI MPK
+## Connect your controller
 
-Plug it in and play. The keys play the selected track and the pads (channel 10) play the
-drum track. The first time it sees an MPK, Faderwood asks you to turn each knob once; after
-that they control volume, pan, reverb, delay and four controls of the current sound.
+Plug in a MIDI controller and Faderwood recognises it, draws it, and goes through its keys, pads,
+knobs, joystick and faders with you, close up. The drawing shows what to do, then lights up as you
+play.
 
-To change track from the pads, press **PROG CHANGE** on the MPK so it lights up: pad 1 selects
-track 1, pad 2 track 2, and so on, with bank B for tracks 9 to 16. Press it again to play drums.
-(**PROG SELECT** is different: it changes the MPK's own presets.)
+![The setup window, close to the eight knobs of an MPK mini 3](docs/controller.png)
 
-It was made with an MPK mini 3. Other MIDI keyboards connect the same way.
+- **It knows 79 controllers** from Akai, Novation, Arturia, Roland, Korg, Native Instruments,
+  M-Audio and Nektar. Anything else gets a general setup.
+- **Knobs** control volume, pan, reverb, delay and four controls of the sound on the selected track.
+- **Faders** set the volume of your tracks. On mixer controllers, each knob belongs to a track too.
+- **Keys** play the selected track, and **pads** (channel 10) play the drum track.
+- To move something else, right-click it and choose **Assign MIDI Control…**, then move the control.
+- Click the controller's name at the top right, or choose **Help > Controller Tour**, to go through
+  the setup again, change the model, or use your own photo.
+
+Only the MPK mini 3 has been tried for real. The others are set up from what their makers publish,
+and the setup learns from the knobs you turn. If yours works, or doesn't, please
+[tell us](https://github.com/winluisplus/faderwood/issues).
+
+On an MPK mini 3, press **PROG CHANGE** so it lights up to choose tracks with the pads: pad 1
+selects track 1, pad 2 track 2, and so on, with bank B for tracks 9 to 16. Press it again to play
+drums. (**PROG SELECT** is different: it changes the MPK's own presets.)
+
+The names belong to their makers, who have no part in Faderwood.
 
 ## Shortcuts
 
@@ -156,13 +204,40 @@ It was made with an MPK mini 3. Other MIDI keyboards connect the same way.
 | G | Pads | L | Master |
 | D | Spatial | O | Loops |
 | Q | Quantize | N | Note repeat for pads |
-| V | Movie window | | |
+| V | Movie window | H | Launch clips from pads, in Pro |
+| Tab | Timeline or clip grid, in Pro | Cmd-? | Help |
 | Cmd-D | Duplicate clips | Cmd-T | Split at playhead |
 | Cmd-K | Play notes from the computer keyboard | | |
+
+You can change the single-letter keys in **Settings > Shortcuts**.
 
 Drag a clip's right edge to trim it, or the top of that edge to loop it. Hold Option while
 dragging to copy, and Control to ignore the grid. Double-click empty space to make a clip
 or a note. Cmd-scroll or pinch to zoom.
+
+## Use the clip grid
+
+Turn on **Pro** in **Settings > General** and press **Tab**. Each column is a track and each row is a scene.
+
+- **Fill it:** double-click an empty cell to make a clip, or drag in loops and sound files. On the timeline,
+  right-click a clip and choose **Copy to Clip Grid**.
+- **Play it:** click a clip's triangle to start it, and again to stop. A track plays one clip at a time, and its
+  part on the timeline is silent meanwhile. **Back to Arrangement** brings the timeline back.
+- **From your pads:** press **H**. The top row of pads is the top row of the outline, and a dashed outline is
+  bank B. Press **H** again to play drums.
+- **Record it:** press **R** while the grid is showing. When you stop, what you launched is on the timeline.
+
+Exports hold what is on the timeline. Recordings in the grid are fitted to the tempo at the start of the song.
+Lights and buttons for the Novation Launchpad X and Mini MK3 follow Novation's manual, but haven't been tried
+with a real one. Songs that use the grid need version 0.8.0 or later.
+
+## Make it yours
+
+**Settings** has four themes, eight highlight colours, track colours and heights, and pages for new songs,
+recording, pads and keys, shortcuts, controllers, saving and export. Every save keeps the version before it:
+choose **File > Go Back to Earlier Version** to open one.
+
+Looking for something? Choose **Help > Faderwood Help**, or type in the search field of the Help menu.
 
 ## Sample with pads or keys
 
@@ -388,9 +463,9 @@ Opening Logic projects. Export the tracks from Logic as audio or MIDI files and 
 
 ## Free sounds
 
-Ten sample packs come with the app, under **Sample packs** in the Library. Every sound in them is in
+Eleven sample packs come with the app, under **Sample packs** in the Library. Every sound in them is in
 the public domain, so you can use them in any song: see [where they come from](Support/Packs/README.md).
-**Faderwood synth.** 110 sounds you can take apart and change: supersaws, acid and house basses,
+**Faderwood synth.** 120 sounds you can take apart and change: supersaws, acid and house basses,
 electric pianos, organs, warm pads, string machines, brass, plucks, bells and effects.
 
 **Roland set in macOS.** Every Mac comes with a sound set Roland made for Apple in 1997. Faderwood
@@ -419,7 +494,7 @@ Library, or search for what you need:
 | [Muldjord Kit](https://github.com/freepats/muldjordkit), Lars Muldjord, FreePats | CC BY 4.0 |
 
 Sounds under a CC BY licence ask you to name their maker when you publish music made with them. The
-full list, with a link to each one, is in Settings under **Sounds and Credits**.
+full list, with a link to each one, is in **Settings > Credits**.
 
 Songs that use the newer sounds need version 0.7.0 or later.
 

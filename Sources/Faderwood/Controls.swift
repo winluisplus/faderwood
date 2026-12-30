@@ -4,7 +4,8 @@ import SwiftUI
 
 /// Rotary control. Drag up or down, Shift for fine moves, double-click for the default, right-click to assign a controller.
 struct Knob: View {
-    @EnvironmentObject var studio: Studio
+    @Environment(\.deck) private var deck
+    @Environment(\.learning) private var learned
     let label: String, value: Double, text: String
     var initial: Double? = nil, bipolar = false, size: CGFloat = 34, showsText = true
     var target: ControlTarget? = nil
@@ -24,12 +25,12 @@ struct Knob: View {
             if from == nil { from = value }
             let fine = NSEvent.modifierFlags.contains(.shift) ? 800.0 : 160.0
             change(min(max(from! + (d.translation.width - d.translation.height) / fine, 0), 1))
-        }.onEnded { _ in from = nil; studio.endEdit() })
-        .onTapGesture(count: 2) { if let initial { change(initial); studio.endEdit() } }
+        }.onEnded { _ in from = nil; deck.studio?.endEdit() })
+        .onTapGesture(count: 2) { if let initial { change(initial); deck.studio?.endEdit() } }
         .contextMenu { LearnMenu(target: target) }
         .help("\(label): \(text)")
         .accessibilityElement().accessibilityLabel(label).accessibilityValue(text)
-        .accessibilityAdjustableAction { change(min(max(value + ($0 == .increment ? 0.05 : -0.05), 0), 1)); studio.endEdit() }
+        .accessibilityAdjustableAction { change(min(max(value + ($0 == .increment ? 0.05 : -0.05), 0), 1)); deck.studio?.endEdit() }
     }
     private var dial: some View {
         let value = value, start = bipolar ? 0.5 : 0, tint = (learning ? Theme.warning : Theme.accent).ui
@@ -48,7 +49,14 @@ struct Knob: View {
             g.stroke(hand, with: .color(Theme.text.ui), style: StrokeStyle(lineWidth: 2, lineCap: .round))
         }
     }
-    private var learning: Bool { target != nil && studio.learning == target }
+    private var learning: Bool { target != nil && learned == target }
+}
+/// The studio, for views that act on it but shouldn’t be drawn again each time it changes.
+struct Deck: EnvironmentKey, Equatable { static let defaultValue = Deck(); weak var studio: Studio?; static func == (a: Deck, b: Deck) -> Bool { a.studio === b.studio } }
+private struct Learned: EnvironmentKey { static let defaultValue: ControlTarget? = nil }
+extension EnvironmentValues {
+    var deck: Deck { get { self[Deck.self] } set { self[Deck.self] = newValue } }
+    var learning: ControlTarget? { get { self[Learned.self] } set { self[Learned.self] = newValue } }
 }
 
 struct LearnMenu: View {
@@ -85,7 +93,7 @@ struct LetterButton: View {
     let letter: String, help: String, on: Bool, color: NSColor, action: () -> Void
     var body: some View {
         Button(action: action) {
-            Text(letter).font(.system(size: 11, weight: .bold)).foregroundStyle((on ? Theme.well : Theme.secondary).ui).frame(width: 22, height: 20)
+            Text(letter).font(.system(size: 11, weight: .bold)).foregroundStyle((on ? Theme.ink : Theme.secondary).ui).frame(width: 22, height: 20)
                 .background(RoundedRectangle(cornerRadius: 4).fill((on ? color : Theme.control).ui))
         }.buttonStyle(.plain).help(help).accessibilityLabel(help).accessibilityAddTraits(on ? .isSelected : [])
     }

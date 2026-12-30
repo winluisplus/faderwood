@@ -25,7 +25,7 @@ import SwiftUI
     }
     private func check(_ sounds: ArraySlice<Preset>) {
         for q in sounds {
-            let bass = q.category == "Bass", lead = q.category == "Lead", effect = q.category == "Effects", o = play(q.instrument, bass ? [36] : lead ? [72] : [60, 64, 67], 144_000, off: 96_000), loud = loudness(o), peak = max(o.l.peak, o.r.peak)
+            let bass = ["Bass", "808"].contains(q.category), lead = q.category == "Lead", effect = q.category == "Effects", o = play(q.instrument, bass ? [36] : lead ? [72] : [60, 64, 67], 144_000, off: 96_000), loud = loudness(o), peak = max(o.l.peak, o.r.peak)
             XCTAssertTrue(o.l.allSatisfy(\.isFinite), q.id); XCTAssertLessThan(peak, 0.95, q.id); XCTAssertGreaterThan(loud, effect ? -30 : -27, q.id); XCTAssertLessThan(loud, -14, q.id)
             let still = q.instrument.values[13] < 1 ? Array(o.l[134_400...]).peak : 0; XCTAssertLessThan(still, 0.05, "\(q.id) stops after the key is let go")
             if effect || q.category == "Bells and mallets" || q.instrument.name == "Donk Bass" { continue }     // these aren't meant to repeat exactly
@@ -37,6 +37,20 @@ import SwiftUI
     }
     func testNewSoundsFirstPart() { check(SynthCatalog.all[..<50]) }
     func testNewSoundsSecondPart() { check(SynthCatalog.all[50...]) }
+    /// An 808 slides only while two keys overlap, and a key struck after the last one has died away sounds again.
+    func testEightsGlide() throws {
+        let slow = Instrument(.synth, name: "s", overrides: SynthCatalog.all.first { $0.instrument.name == "Clean 808" }!.instrument.params.enumerated().reduce(into: [:]) { o, p in o[p.element.name] = SynthCatalog.all.first { $0.instrument.name == "Clean 808" }!.instrument.values[p.offset] }.merging(["Glide": 0.4, "Sustain": 1, "Pitch env": 0]) { $1 })
+        func second(_ i: Instrument, overlap: Bool, wait: Int = 24_000) -> [Float] {
+            let rig = Rig(); var p = Rig.dry(); let id = p.addTrack(.instrument, instrument: i); rig.engine.update(p); func send(_ m: MidiMessage) { rig.engine.send(m, to: id) }
+            send(.noteOn(channel: 0, pitch: 36, velocity: 100)); _ = rig.render(wait); if !overlap { send(.noteOff(channel: 0, pitch: 36)) }; send(.noteOn(channel: 0, pitch: 48, velocity: 100)); if overlap { send(.noteOff(channel: 0, pitch: 36)) }; return rig.render(72_000).l
+        }
+        let low = 65.41, high = 130.81, slide = second(slow, overlap: true), jump = second(slow, overlap: false)
+        XCTAssertLessThan(Array(slide[0..<4_800]).pitch, high * 0.8); XCTAssertGreaterThan(Array(slide[0..<4_800]).pitch, low * 0.95); XCTAssertEqual(Array(slide[60_000...]).pitch, high, accuracy: 1.5); XCTAssertEqual(Array(jump[0..<9_600]).pitch, high, accuracy: 2.5, "no slide without overlap")
+        var always = slow; always.values[36] = 0; XCTAssertLessThan(Array(second(always, overlap: false)[0..<4_800]).pitch, high * 0.8, "older sounds still slide every time")
+        let short = SynthCatalog.all.first { $0.instrument.name == "Short 808" }!.instrument, first = second(short, overlap: false, wait: 1_000), late = second(short, overlap: true, wait: 96_000); XCTAssertGreaterThan(late.peak, first.peak * 0.7, "the first key was held until it had died away")
+        for i in [slow, short] { let o = second(i, overlap: true); XCTAssertLessThan(zip(o, o.dropFirst()).map { abs($1 - $0) }.max()!, 0.03, "no click") }
+        var p = Rig.dry(); let t = p.addTrack(.instrument, instrument: short); XCTAssertEqual(p.neededFormat, 8); XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p); p.withChannel(t) { $0.instrument!.values[36] = 0 }; XCTAssertEqual(p.neededFormat, 7)
+    }
     func testNamesAndNumbers() {
         XCTAssertGreaterThanOrEqual(SynthCatalog.all.count, 95); let own = Presets.synths + Presets.system + Presets.drums; XCTAssertEqual(Set(own.map(\.instrument.name)).count, own.count, "no two share a name")
         for q in SynthCatalog.all { for (v, p) in zip(q.instrument.values, q.instrument.params) { XCTAssertTrue(p.range.contains(v), "\(q.id) \(p.name) \(v)") } }
@@ -69,7 +83,7 @@ import SwiftUI
         // Songs from before these controls existed open and sound the same; new ones ask for a new version.
         var p = Rig.dry(); let t = p.addTrack(.instrument, instrument: Presets.synths[3].instrument); XCTAssertEqual(p.neededFormat, 1)
         var old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Presets.synths[3].instrument)) as! [String: Any]; old["values"] = Array((old["values"] as! [Double]).prefix(27)); XCTAssertEqual(try JSONDecoder().decode(Instrument.self, from: JSONSerialization.data(withJSONObject: old)), Presets.synths[3].instrument)
-        for i in [SynthCatalog.all[0].instrument, Presets.system.first { $0.instrument.name == "Classic Acid Bass" }!.instrument] { p.withChannel(t) { $0.instrument = i }; XCTAssertEqual(p.neededFormat, 7); XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p) }
+        for i in [SynthCatalog.all.first { $0.instrument.name == "Dusty Tines" }!.instrument, Presets.system.first { $0.instrument.name == "Classic Acid Bass" }!.instrument] { p.withChannel(t) { $0.instrument = i }; XCTAssertEqual(p.neededFormat, 7); XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p) }
     }
     /// Saves one panel by itself, when pictures are asked for.
     private func picture(_ name: String, _ view: some View, _ width: CGFloat, _ height: CGFloat) {

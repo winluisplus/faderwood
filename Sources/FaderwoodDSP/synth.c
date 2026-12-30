@@ -5,7 +5,7 @@
 enum { P_WAVE1, P_WAVE2, P_SEMI, P_DETUNE, P_MIX, P_SUB, P_NOISE, P_CUTOFF, P_RESO, P_ENVAMT,
        P_A, P_D, P_S, P_R, P_FA, P_FD, P_FS, P_FR, P_LFORATE, P_VIBRATO, P_LFOCUT, P_GLIDE,
        P_MONO, P_WIDTH, P_LEVEL, P_FM, P_VELCUT,
-       P_PULSE, P_PWM, P_UNISON, P_LOWCUT, P_SLOPE, P_DRIVE, P_CHORUS, P_PITCHENV, P_TREMOLO };
+       P_PULSE, P_PWM, P_UNISON, P_LOWCUT, P_SLOPE, P_DRIVE, P_CHORUS, P_PITCHENV, P_TREMOLO, P_GLIDEWHEN };
 
 typedef struct {
     int pitch, held, sustained; uint64_t age;
@@ -38,11 +38,14 @@ static inline float osc(int wave, float p, float dt, float pulse) {
 static inline void advance(float *p, float d) { *p += d; if (*p >= 1) *p -= floorf(*p); }
 
 static void start(Synth *s, const float *p, int pitch, int velocity) {
-    int mono = p[P_MONO] > 0.5f; Voice *v = NULL; int legato = 0;
+    int mono = p[P_MONO] > 0.5f; Voice *v = NULL; int legato = 0, slide = 1;
     float from = (float)pitch;
     if (mono) {
         v = &s->v[0]; legato = v->amp.stage == 1 || v->amp.stage == 2;
         if (v->amp.stage) from = v->note;
+        slide = legato || p[P_GLIDEWHEN] < 0.5f;
+        // A sound that dies away while its key is held has nothing left to slide: the next key strikes it again.
+        if (p[P_S] < 0.1f && v->amp.stage == 2 && v->amp.level < 0.2f) legato = 0;
     } else {
         for (int i = 0; i < VOICES && !v; i++) if (s->v[i].pitch == pitch && s->v[i].amp.stage) v = &s->v[i];
         for (int i = 0; i < VOICES && !v; i++) if (!s->v[i].amp.stage) v = &s->v[i];
@@ -58,7 +61,7 @@ static void start(Synth *s, const float *p, int pitch, int velocity) {
         v->amp.level = v->filter.level = 0;
     }
     v->pitch = pitch; v->held = 1; v->sustained = 0; v->age = ++s->age;
-    v->note = p[P_GLIDE] > 0.001f ? from : pitch; v->target = pitch; v->velocity = velocity / 127.0f;
+    v->note = p[P_GLIDE] > 0.001f && slide ? from : pitch; v->target = pitch; v->velocity = velocity / 127.0f;
     if (!legato) { v->amp.stage = 1; v->filter.stage = 1; }
 }
 static void letgo(Voice *v) { v->held = 0; v->sustained = 0; v->amp.stage = 3; v->filter.stage = 3; }

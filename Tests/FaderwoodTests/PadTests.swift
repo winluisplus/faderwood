@@ -129,7 +129,7 @@ import XCTest
         XCTAssertEqual(n.map(\.start), (0..<8).map { $0 * 240 }); XCTAssertEqual(Set(n.map(\.pitch)), [42], "a hi-hat stays a hi-hat"); XCTAssertEqual(r[rig.engine.slot(keys)]!.takes.count, 1, "a piano plays once")
     }
     func testEveryPackIsCompleteAndSounds() throws {
-        let folder = URL(fileURLWithPath: "Support/Packs"), packs = SamplePack.all(in: folder); XCTAssertEqual(packs.count, 10); XCTAssertEqual(Set(packs.map(\.name)).count, 10)
+        let folder = URL(fileURLWithPath: "Support/Packs"), packs = SamplePack.all(in: folder); XCTAssertEqual(packs.count, 11); XCTAssertEqual(Set(packs.map(\.name)).count, 11)
         let onDisk = Set(FileManager.default.enumerator(atPath: folder.path)!.compactMap { $0 as? String }.filter { $0.hasSuffix(".caf") }); XCTAssertEqual(onDisk, Set(packs.flatMap(\.sounds).map(\.file)), "nothing missing, nothing left over")
         let out = Rig().folder.deletingLastPathComponent().appendingPathComponent("packs-" + UUID().uuidString); try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: out) }
         for p in packs {
@@ -139,7 +139,7 @@ import XCTest
                 XCTAssertEqual(a.frames, n); XCTAssertGreaterThan(k, 0.1, s.file); XCTAssertLessThanOrEqual(k, 1, s.file); XCTAssertGreaterThan(a.peak(0, min(n, 1_920)), k * 0.02, "\(s.file) starts at once"); XCTAssertEqual(try p.copy(s, from: folder, to: out), n, "and is copied once")
             }
         }
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: out.path).count, 160)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: out.path).count, 176)
     }
     func testPadsAreSavedAndOlderVersionsSaySo() throws {
         let u = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).faderwood"); defer { try? FileManager.default.removeItem(at: u) }

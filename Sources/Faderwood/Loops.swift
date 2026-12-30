@@ -16,20 +16,21 @@ extension Studio {
     // MARK: Adding to the song
 
     /// Puts a loop in the song. Without a place it goes at the bar under the playhead, on a track that already plays its sound if there is one.
-    func add(_ item: LoopItem, track wanted: UUID? = nil, at tick: Int? = nil) {
+    func add(_ item: LoopItem, track wanted: UUID? = nil, at tick: Int? = nil, scene: Int? = nil) {
         guard !isRecording else { return }
-        let f = file, start = tick ?? project.bar(at: max(live.tick, 0)).start
+        let scene = scene ?? (showsGrid && tick == nil ? selectedCell?.scene ?? selectedScene ?? 0 : nil)
+        let f = file, start = scene != nil ? 0 : tick ?? project.bar(at: max(live.tick, 0)).start
         Task {
             do {
                 try f.create()
                 switch item {
-                case .built(let l): try await add(l, track: wanted, at: start, dropped: tick != nil, f)
-                case .file(let u): try await add(u, track: wanted, at: start, dropped: tick != nil, f)
+                case .built(let l): try await add(l, track: wanted, at: start, dropped: tick != nil || wanted != nil, f, scene)
+                case .file(let u): try await add(u, track: wanted, at: start, dropped: tick != nil || wanted != nil, f, scene)
                 }
             } catch { notice = Notice(text: "“\(item.name)” couldn’t be added. \(error.localizedDescription)", isError: true) }
         }
     }
-    private func add(_ l: Loop, track wanted: UUID?, at start: Int, dropped: Bool, _ f: ProjectFile) async throws {
+    private func add(_ l: Loop, track wanted: UUID?, at start: Int, dropped: Bool, _ f: ProjectFile, _ scene: Int?) async throws {
         let sound = try await sound(of: l, into: f.audio); guard f == file, !isRecording else { return }
         func plays(_ t: Track) -> Bool { t.instrument?.name == l.sound && (t.kind == .drums) == l.isDrums }
         // Percussion only makes sense with its own sounds; a beat fits any drum kit, and a tune any instrument.
@@ -38,12 +39,13 @@ extension Studio {
         edit("Add Loop") { p in
             let t = target ?? p.addTrack(l.isDrums ? .drums : .instrument, name: l.sound, instrument: sound, after: wanted ?? selectedTrack)
             if target == nil { p.withChannel(t) { $0.sendA = l.send; $0.volume = l.volume } }
+            if let scene { place(l.clip(at: 0, on: p.channel(t)?.instrument, key: p.key), on: t, scene, dropped, &p); return }
             let c = l.clip(at: dropped ? start : p.room(on: t, for: l.length, from: start), on: p.channel(t)?.instrument, key: p.key)
             p.withChannel(t) { $0.clips.append(c) }; selectedTrack = t; selectedClips = [c.id]
         }
         flush()
     }
-    private func add(_ u: URL, track wanted: UUID?, at start: Int, dropped: Bool, _ f: ProjectFile) async throws {
+    private func add(_ u: URL, track wanted: UUID?, at start: Int, dropped: Bool, _ f: ProjectFile, _ scene: Int?) async throws {
         let base = u.deletingPathExtension().lastPathComponent, info = await loopInfo(u); var name = placedLoops[u]
         if name.map({ !FileManager.default.fileExists(atPath: f.audio.appendingPathComponent($0).path) }) ?? true { name = nil }
         let known = name, fresh = f.freshAudioName(base), to = f.audio.appendingPathComponent(known ?? fresh)
@@ -53,8 +55,9 @@ extension Studio {
         edit("Add Loop") { p in
             let c = p.loopClip(name: base, file: known ?? fresh, frames: frames, info: info ?? LoopInfo(seconds: Double(frames) / sampleRate), at: start)
             let here = wanted.flatMap(p.channel) ?? (dropped ? nil : track)
-            let free = here.flatMap { t in t.kind == .audio && (dropped || !t.clips.contains { $0.start < c.end && $0.end > c.start }) ? t.id : nil }
+            let free = here.flatMap { t in t.kind == .audio && (dropped || scene != nil || !t.clips.contains { $0.start < c.end && $0.end > c.start }) ? t.id : nil }
             let t = free ?? p.addTrack(.audio, name: base, after: here?.id ?? selectedTrack)
+            if let scene { place(c, on: t, scene, dropped, &p); return }
             p.withChannel(t) { $0.clips.append(c) }; selectedTrack = t; selectedClips = [c.id]
         }
         flush()

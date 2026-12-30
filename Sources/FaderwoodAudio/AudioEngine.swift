@@ -17,6 +17,8 @@ import FaderwoodDSP
     private var voices: [String: VoiceTrack] = [:], chordTracks: [String: ChordTrack] = [:], listening: Set<String> = []
     private var queue: [StretchKey] = [], working: [StretchKey: Task<Void, Error>] = [:], settle: Task<Void, Never>?
     public let cache: URL
+    /// How loud the metronome is. Heard from the next change to the song on.
+    public var clickLevel: Float = 0.35
     /// Problems by instrument or effect id, for the UI to show in place.
     public private(set) var failures: [UUID: String] = [:]
     private var project = Project()
@@ -43,7 +45,7 @@ import FaderwoodDSP
         guard on != spatialSpeakers else { return }
         spatialSpeakers = on; monitor.headphones = !on
         if isRunning, on || surround != nil { start(outputUID: chosenOutput) }
-        if !exporting { publish(snapshot(project)) }
+        if !exporting { publish(snapshot(project, .init(clickLevel: clickLevel))) }
     }
 
     /// `cache` keeps processed versions of recordings; it can be emptied at any time.
@@ -147,6 +149,29 @@ import FaderwoodDSP
     public func slot(_ id: UUID?) -> Int { id.flatMap { slots[$0] } ?? 1000 }     // 1000 matches no track
     public func send(_ m: MidiMessage, to track: UUID?) { let b = m.bytes; ov_midi(raw, Int32(slot(track)), b.0, b.1, b.2) }
 
+    // MARK: The clip grid
+
+    private var numbers: [UUID: Int64] = [:], names: [UUID] = []       // the engine knows clips by number, counted from 1
+    /// What a track plays: a clip of the grid, `Project.silence`, or `Project.arrangement`.
+    public struct Live: Equatable { public var now = Project.arrangement, next: UUID?, beat = 0.0
+        public init(now: UUID = Project.arrangement, next: UUID? = nil, beat: Double = 0) { self.now = now; self.next = next; self.beat = beat } }
+    private func number(_ id: UUID) -> Int64 { id == Project.arrangement ? 0 : id == Project.silence ? -1 : numbers[id] ?? -1 }
+    private func name(_ n: Int64) -> UUID { n == 0 ? Project.arrangement : n > 0 && n <= names.count ? names[Int(n) - 1] : Project.silence }
+    /// `every` is in quarter notes, or in bars when it is under 0; 0 is at once. Call `update` first when the clip is new.
+    public func launch(_ clip: UUID, on track: UUID, every: Double) { if let s = slots[track] { ov_launch(raw, Int32(s), number(clip), every) } }
+    public func live(_ track: UUID) -> Live {
+        guard let s = slots[track] else { return Live() }
+        let l = ov_live(raw, Int32(s)); return Live(now: name(l.now), next: l.next == -2 ? nil : name(l.next), beat: l.beat)
+    }
+    public func takeLaunched() -> [Launched] {
+        var out: [Launched] = [], b = [OvLaunched](repeating: OvLaunched(), count: 64), n = 64
+        while n == 64 {
+            n = Int(ov_take_launched(raw, &b, 64))
+            for l in b[0..<n] { if let t = slots.first(where: { $0.value == Int(l.slot) })?.key { out.append(Launched(samples: l.elapsed, track: t, clip: name(l.id), beat: l.beat)) } }
+        }
+        return out
+    }
+
     // MARK: Project
 
     public func open(audioFolder: URL) {
@@ -204,7 +229,11 @@ import FaderwoodDSP
 
     private func prepareAudio(_ p: Project) {
         var wanted: Set<StretchKey> = []
-        for t in p.tracks { for c in t.clips where c.isAudio { for k in p.audioPieces(c) where k.content.isProcessed { wanted.insert(StretchKey(k.content)) } } }
+        let steady = p.steady
+        for t in p.tracks {
+            for c in t.clips where c.isAudio { for k in p.audioPieces(c) where k.content.isProcessed { wanted.insert(StretchKey(k.content)) } }
+            for c in t.slots.values where c.isAudio { for k in steady.audioPieces(c) where k.content.isProcessed { wanted.insert(StretchKey(k.content)) } }
+        }
         for k in wanted where stretched[k] == nil && !failedStretch.contains(k) {
             guard let o = source(k.file) else { continue }
             let u = Stretcher.location(k, of: o.url, in: cache)
@@ -259,13 +288,13 @@ import FaderwoodDSP
         for t in p.channels {
             if let i = t.instrument { wanted.insert(i.id); prepare(i) }
             for e in t.effects { wanted.insert(e.id); prepare(e) }
-            for case .audio(let a) in t.clips.map(\.content) { for f in a.files { _ = source(f) } }
+            for case .audio(let a) in (t.clips + t.slots.values).map(\.content) { for f in a.files { _ = source(f) } }
         }
         prepareAudio(p)
         for id in nodes.keys where !wanted.contains(id) { nodes[id] = nil; loadedSource[id] = nil; loadedPads[id] = nil }
         for id in failures.keys where !wanted.contains(id) { failures[id] = nil }
         guard !exporting else { return }
-        publish(snapshot(p))
+        publish(snapshot(p, .init(clickLevel: clickLevel)))
     }
 
     // MARK: Plug-in delay
@@ -286,7 +315,10 @@ import FaderwoodDSP
         return SnapshotBox(p, slots: slots, nodes: nodes, audio: heard, delays: delays, line: { name, wait in
             if self.lines[name] == nil, wait > 0 { self.lines[name] = DelayLine() }
             return self.lines[name]
-        }, options: options)
+        }, options: options, number: { id in
+            if let n = self.numbers[id] { return n }
+            self.names.append(id); self.numbers[id] = Int64(self.names.count); return Int64(self.names.count)
+        })
     }
     private func publish(_ box: SnapshotBox) {
         let owner = Unmanaged.passRetained(box).toOpaque()
@@ -308,6 +340,13 @@ import FaderwoodDSP
             } }
         }
         want(now, now + ahead)
+        for t in project.tracks where t.kind == .audio && !t.slots.isEmpty {
+            let l = live(t.id), base = project.steady
+            for c in t.slots.values where c.isAudio && (c.id == l.now || c.id == l.next) {
+                let at = c.id == l.now ? Int64(l.beat * base.samplesPerTick(at: 0) * Double(ticksPerQuarter)) : 0
+                for k in base.audioPieces(c) { if let s = heard(k.content) { for (a, n) in [(at, ahead), (0, ahead / 2)] where k.start < a + n && k.start + k.length > a { jobs.append((s, k.offset + max(a - k.start, 0), n)) } } }
+            }
+        }
         if project.cycle.on { let a = project.samples(project.cycle.start); want(a, a + ahead) }
         guard !jobs.isEmpty else { return }
         DispatchQueue.global(qos: .userInitiated).async { [jobs] in for (s, f, n) in jobs { var r = s.raw; ov_prefetch(&r, f, n) } }
@@ -393,11 +432,16 @@ import FaderwoodDSP
 
     // MARK: Export
 
-    public enum ExportFormat: String, CaseIterable, Sendable { case wav24 = "WAV, 24-bit", wav16 = "WAV, 16-bit", m4a = "M4A (AAC, 256 kbps)", movie = "Movie with your song"
+    public enum ExportFormat: String, CaseIterable, Sendable { case wav24 = "WAV, 24-bit", wav16 = "WAV, 16-bit", wav32 = "WAV, 32-bit", flac24 = "FLAC, 24-bit", flac16 = "FLAC, 16-bit", m4a = "M4A (AAC, 256 kbps)", movie = "Movie with your song"
         case master = "Atmos master (ADM BWF)", headphones = "3D for headphones (WAV)", surround714 = "7.1.4 surround (WAV)", surround71 = "7.1 surround (WAV)", surround51 = "5.1 surround (WAV)"
-        public static let stereo: [Self] = [.wav24, .wav16, .m4a], spatial: [Self] = [.master, .headphones, .surround714, .surround71, .surround51]
+        public static let stereo: [Self] = [.wav16, .wav24, .wav32, .flac16, .flac24, .m4a], spatial: [Self] = [.master, .headphones, .surround714, .surround71, .surround51]
         public var isSpatial: Bool { Self.spatial.contains(self) }
-        public var fileExtension: String { self == .m4a ? "m4a" : "wav" }
+        public var fileExtension: String { self == .m4a ? "m4a" : isFLAC ? "flac" : "wav" }
+        public var isFLAC: Bool { self == .flac16 || self == .flac24 }
+        /// The same kind of file with another number of bits; kinds with no choice stay as they are.
+        public var bits: Int? { switch self { case .wav16, .flac16: 16; case .wav24, .flac24: 24; case .wav32: 32; default: nil } }
+        public var choices: [Self] { switch self { case .wav16, .wav24, .wav32: [.wav16, .wav24, .wav32]; case .flac16, .flac24: [.flac16, .flac24]; default: [self] } }
+        public func with(bits b: Int) -> Self { choices.first { $0.bits == b } ?? self }
         var layout: OvSpatialLayout { switch self { case .master: OV_SPATIAL_OBJECTS; case .headphones, .surround714: OV_SPATIAL_7_1_4; case .surround71: OV_SPATIAL_7_1; case .surround51: OV_SPATIAL_5_1; default: OV_SPATIAL_OFF } } }
 
     /// Renders through the same engine that plays live, as fast as the Mac allows. Tells how loud it came out.
@@ -431,7 +475,7 @@ import FaderwoodDSP
     nonisolated static func render(_ raw: OpaquePointer, start: Int64, length: Int64, late: Int = 0, format: ExportFormat, url: URL, progress: @Sendable (Double) -> Void) throws -> LoudnessMeter {
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
         defer { try? FileManager.default.removeItem(at: temp) }
-        let writer = try WavWriter(temp, rate: sampleRate, channels: 2, format: format == .wav16 ? .int16 : format == .wav24 ? .int24 : .float32)
+        let writer = try WavWriter(temp, rate: sampleRate, channels: 2, format: format.bits == 16 ? .int16 : format.bits == 24 ? .int24 : .float32)
         let meter = try play(raw, start: start, length: length, late: late, progress: progress) { try writer.write($0) }
         try writer.close()
         if format == .m4a {
@@ -440,6 +484,18 @@ import FaderwoodDSP
             defer { try? FileManager.default.removeItem(at: encoded) }
             try autoreleasepool {
                 let file = try AVAudioFile(forWriting: encoded, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 256_000])
+                let b = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: 16384)!
+                while input.framePosition < input.length { try input.read(into: b); if b.frameLength == 0 { break }; try file.write(from: b) }
+            }
+            try replace(url, with: encoded)
+        } else if format.isFLAC {
+            let encoded = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".flac")
+            defer { try? FileManager.default.removeItem(at: encoded) }
+            // Whole numbers all the way, so every sample is the one the WAV would have had.
+            try autoreleasepool {
+                let kind: AVAudioCommonFormat = format == .flac16 ? .pcmFormatInt16 : .pcmFormatInt32
+                let input = try AVAudioFile(forReading: temp, commonFormat: kind, interleaved: true)
+                let file = try AVAudioFile(forWriting: encoded, settings: [AVFormatIDKey: kAudioFormatFLAC, AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: 2, AVEncoderBitDepthHintKey: format.bits!], commonFormat: kind, interleaved: true)
                 let b = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: 16384)!
                 while input.framePosition < input.length { try input.read(into: b); if b.frameLength == 0 { break }; try file.write(from: b) }
             }

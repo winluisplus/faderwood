@@ -17,6 +17,17 @@ enum SynthCatalog {
         return out
     }()
     private static let text = """
+    808
+    Classic 808 | Wave 1 Sine, Wave 2 Sine, Osc 2 mix 0, Detune 0, Cutoff 3500, Filter env 0, Pitch env 12, Filter decay 0.06, Filter sustain 0, Decay 3.6, Sustain 0, Release 0.35, Drive 0.35, Voices Mono, Glide 0.09, Glide when Overlap, Width 0, Vel. to filter 0, Level 1.50
+    Clean 808 | Wave 1 Sine, Wave 2 Sine, Osc 2 mix 0, Detune 0, Cutoff 9000, Filter env 0, Pitch env 7, Filter decay 0.05, Filter sustain 0, Decay 3.6, Sustain 0, Release 0.35, Voices Mono, Glide 0.09, Glide when Overlap, Width 0, Vel. to filter 0, Level 1.50
+    Long 808 | Wave 1 Sine, Wave 2 Sine, Osc 2 mix 0, Detune 0, Cutoff 3000, Filter env 0, Pitch env 12, Filter decay 0.07, Filter sustain 0, Decay 7.5, Sustain 0, Release 0.6, Drive 0.4, Voices Mono, Glide 0.12, Glide when Overlap, Width 0, Vel. to filter 0, Level 1.50
+    Short 808 | Wave 1 Sine, Wave 2 Sine, Osc 2 mix 0, Detune 0, Cutoff 4000, Filter env 0, Pitch env 14, Filter decay 0.05, Filter sustain 0, Decay 1, Sustain 0, Release 0.12, Drive 0.4, Voices Mono, Glide 0.05, Glide when Overlap, Width 0, Vel. to filter 0, Level 1.50
+    Punchy 808 | Wave 1 Sine, Wave 2 Sine, Osc 2 mix 0, Detune 0, Cutoff 7000, Filter env 0, Pitch env 24, Filter decay 0.04, Filter sustain 0, Decay 2.4, Sustain 0, Release 0.2, Drive 0.55, Voices Mono, Glide 0.07, Glide when Overlap, Width 0, Vel. to filter 0, Level 1.50
+    Warm 808 | Wave 1 Sine, Wave 2 Triangle, Osc 2 mix 0.35, Detune 0, Cutoff 900, Filter env 1.2, Pitch env 9, Filter decay 0.09, Filter sustain 0, Decay 3.4, Sustain 0, Release 0.35, Drive 0.5, Voices Mono, Glide 0.1, Glide when Overlap, Width 0, Vel. to filter 0.2, Level 1.35
+    Sliding 808 | Wave 1 Sine, Wave 2 Sine, Osc 2 mix 0, Detune 0, Cutoff 4500, Filter env 0, Pitch env 12, Filter decay 0.06, Filter sustain 0, Decay 4, Sustain 0.55, Release 0.3, Drive 0.5, Voices Mono, Glide 0.3, Glide when Overlap, Width 0, Vel. to filter 0, Level 1.50
+    Octave 808 | Wave 1 Sine, Wave 2 Sine, Osc 2 pitch 12, Osc 2 mix 0.4, Detune 0, Cutoff 5000, Filter env 0, Pitch env 12, Filter decay 0.06, Filter sustain 0, Decay 3, Sustain 0, Release 0.3, Drive 0.6, Voices Mono, Glide 0.08, Glide when Overlap, Width 0, Vel. to filter 0, Level 1.15
+    Distorted 808 | Wave 1 Sine, Wave 2 Sine, Osc 2 mix 0, Detune 0, Cutoff 6500, Filter env 0, Pitch env 16, Filter decay 0.05, Filter sustain 0, Decay 3.4, Sustain 0, Release 0.3, Drive 1, Voices Mono, Glide 0.09, Glide when Overlap, Width 0, Vel. to filter 0, Level 1.50
+    Fuzz 808 | Wave 1 Sine, Wave 2 Saw, Osc 2 mix 0.35, Detune 0, Cutoff 1100, Resonance 0.2, Filter env 1.6, Pitch env 16, Filter decay 0.12, Filter sustain 0, Decay 3, Sustain 0, Release 0.25, Drive 1, Voices Mono, Glide 0.08, Glide when Overlap, Width 0, Vel. to filter 0.4, Level 1.50
     Keys
     Dusty Tines | Wave 1 Sine, Wave 2 Sine, FM 0.42, Osc 2 mix 0, Detune 2, Cutoff 5200, Filter env 0, Decay 2.8, Sustain 0, Release 0.3, Filter decay 0.5, Filter sustain 0.12, Tremolo 0.25, LFO rate 4.6, Chorus 0.35, Level 0.73
     Crystal Tines | Wave 1 Sine, Wave 2 Sine, FM 0.3, Osc 2 pitch 24, Osc 2 mix 0.12, Detune 3, Cutoff 13000, Filter env 0, Decay 3.2, Sustain 0, Release 0.5, Filter decay 0.35, Filter sustain 0.06, Chorus 0.7, Level 0.60

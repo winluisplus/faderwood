@@ -72,6 +72,25 @@ extension Studio {
         }
     }
 
+    static var eights: SamplePack? { packs.first { $0.name == "808 Drums" } }
+    /// Drums for the pads and a bass for the keys, in one go. The drums go above any others, because the pads play the first drum track.
+    func addEights() {
+        guard let pack = Self.eights, let bass = Presets.synths.first(where: { $0.instrument.name == "Classic 808" })?.instrument else { return }
+        let f = file, turn = UUID(); packTurn = turn
+        Task {
+            do {
+                try f.create(); let kit = try await kit(pack, into: f.audio); guard f == file, packTurn == turn else { return }
+                edit("Add 808 Set") { p in
+                    let first = p.tracks.firstIndex { $0.kind == .drums }, d = p.addTrack(.drums, name: kit.name, instrument: kit, after: selectedTrack); if let first { p.moveTrack(d, to: first) }
+                    var b = bass; b.id = UUID(); let low = p.addTrack(.instrument, instrument: b, after: d); selectedTrack = low
+                    // Measured: a kick on the pads peaks 11 dB above the bass, so they meet halfway.
+                    for (id, db) in [(d, -5.0), (low, 5.0)] { p.withChannel(id) { $0.volume = cbrt(pow(10, db / 20) / 2) } }
+                }
+                selectedPad = 0; flush(); notice = Notice(text: "Your pads play the 808 drums and your keys play the bass. Hold one key and press another to glide.")
+            } catch { notice = Notice(text: "“\(pack.name)” couldn’t be loaded. \(error.localizedDescription)", isError: true) }
+        }
+    }
+
     /// A pack as an instrument, with its sounds copied to where a project keeps them.
     func kit(_ pack: SamplePack, into audio: URL) async throws -> Instrument {
         guard let folder = Self.packFolder else { throw AudioError.unreadable(pack.name) }
@@ -169,11 +188,11 @@ extension Studio {
         func frame(_ h: UInt64) -> Double { (Double(h) - Double(take.hostTime)) * Self.hostToSeconds * take.rate }
         var a = Int(max(frame(from) - 0.03 * take.rate, 0)), b = Int(min(frame(to) + 0.02 * take.rate, Double(take.frames)))
         if b <= a { a = 0; b = take.frames }       // better all that was heard than nothing
-        let part = a..<b, f = file, name = f.freshAudioName("Sample 1".replacingOccurrences(of: "1", with: "\(nextSample)")), url = f.audio.appendingPathComponent(name)
+        let part = a..<b, trims = options.trimsSamples, f = file, name = f.freshAudioName("Sample 1".replacingOccurrences(of: "1", with: "\(nextSample)")), url = f.audio.appendingPathComponent(name)
         defer { try? FileManager.default.removeItem(at: take.file) }
         do {
             let sound = try await Task.detached { () -> (Range<Int>?, Int) in
-                let n = try AudioFiles.convert(take.file, to: url, sourceRate: take.rate, part: part); return (Chop.sound(in: try AudioSource(url)), n)
+                let n = try AudioFiles.convert(take.file, to: url, sourceRate: take.rate, part: part); return (Chop.sound(in: try AudioSource(url)).map { trims ? $0 : 0..<n }, n)
             }.value
             guard let r = sound.0 else { try? FileManager.default.removeItem(at: url); notice = Notice(text: "Only silence was recorded, so the pad wasn’t changed. Check the input in Settings.", isError: true); return }
             guard f == file, let id, project.channel(id)?.isKit == true else { return }
@@ -253,7 +272,7 @@ struct RepeatControls: View {
         Button { studio.padRepeat.toggle() } label: {
             Label("Repeat", systemImage: "repeat").foregroundStyle((studio.padRepeat ? Theme.accent : Theme.text).ui).padding(.horizontal, 8).frame(height: 19)
                 .background(RoundedRectangle(cornerRadius: 5).fill(studio.padRepeat ? Theme.accent.ui.opacity(0.25) : Theme.control.ui)).contentShape(Rectangle())
-        }.buttonStyle(.plain).fixedSize().accessibilityAddTraits(studio.padRepeat ? .isSelected : []).help("Held pads and drums play again and again, in time with the song (N)")
+        }.buttonStyle(.plain).fixedSize().accessibilityAddTraits(studio.padRepeat ? .isSelected : []).help(studio.hint("Held pads and drums play again and again, in time with the song", .padRepeat))
         Picker("Repeat every", selection: $studio.repeatRate) { ForEach(RepeatRate.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.labelsHidden().frame(width: 104).help("How often a held pad repeats. You can change it while you hold one.")
     }
 }
@@ -308,10 +327,10 @@ final class PadGridView: StudioView {
             (taking ? Theme.record : lit ? color : p.file == nil ? Theme.panel : color.blended(withFraction: 0.62, of: Theme.well)!).setFill(); shape.fill()
             if studio.sampling == .waiting || over == i { Theme.record.withAlphaComponent(over == i ? 0 : 0.7).setStroke(); if over == i { Theme.accent.setStroke() }; shape.lineWidth = 1.5; shape.stroke() }
             if i == studio.selectedPad { Theme.text.setStroke(); shape.lineWidth = 2; shape.stroke() }
-            let ink = lit || taking ? Theme.well : Theme.text
-            label("\(i + 1)", NSRect(x: r.minX + 7, y: r.minY + 5, width: 24, height: 14), lit || taking ? Theme.well : Theme.secondary, Theme.nsValue)
+            let ink = lit || taking ? Theme.ink : Theme.text
+            label("\(i + 1)", NSRect(x: r.minX + 7, y: r.minY + 5, width: 24, height: 14), lit || taking ? Theme.ink : Theme.secondary, Theme.nsValue)
             if p.file != nil { label(p.name, NSRect(x: r.minX + 7, y: r.maxY - 20, width: r.width - 12, height: 15), ink, Theme.nsCaption) }
-            if p.choke > 0 { label("C\(p.choke)", NSRect(x: r.maxX - 24, y: r.minY + 5, width: 20, height: 14), lit || taking ? Theme.well : Theme.secondary, Theme.nsValue) }
+            if p.choke > 0 { label("C\(p.choke)", NSRect(x: r.maxX - 24, y: r.minY + 5, width: 20, height: 14), lit || taking ? Theme.ink : Theme.secondary, Theme.nsValue) }
         }
     }
     override func mouseDown(with e: NSEvent) { window?.makeFirstResponder(self); guard let i = at(point(e)) else { return }; down = i; studio.selectedPad = i; studio.hit(pad: i, true) }

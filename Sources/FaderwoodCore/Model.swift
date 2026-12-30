@@ -103,6 +103,7 @@ public struct Clip: Codable, Equatable, Identifiable, Sendable {
     public var loopLength: Int?
     public var loopPhase = 0
     public var muted = false
+    public var once: Bool?              // in the clip grid: plays through one time instead of going round
     public var drummer: Drummer?        // when there is one, it writes the notes
     public var content: ClipContent
     public var end: Int { start + length }
@@ -172,6 +173,7 @@ public struct Track: Codable, Equatable, Identifiable, Sendable {
     public var clef: Score.Clef?            // how its score is written; nil chooses by its notes
     public var effects: [Effect] = []
     public var clips: [Clip] = []
+    var grid: [Int: Clip]?              // the clip grid, by scene; see `slots`
     public var automation: [String: [AutomationPoint]] = [:]
 
     /// Fader position for 0 dB (gain = 2 * position cubed).
@@ -206,9 +208,11 @@ public struct Cycle: Codable, Equatable, Sendable {
 
 public struct Project: Codable, Equatable, Sendable {
     /// 2 added pitch and time on audio clips, 3 tempo and time signature changes, 4 tuned notes, 5 pads and mastering effects, 6 the spatial mix, 7 takes, gradual tempo changes, clips stretched in parts, notes tuned inside chords and a movie. A project is saved with the lowest that fits, so older versions can open it.
-    public static let newestFormat = 7
+    public static let newestFormat = 9
     public var formatVersion = 1
     var neededFormat: Int {
+        if scenes != nil || tracks.contains(where: { $0.grid != nil }) { return 9 }
+        if channels.contains(where: { $0.instrument?.isNewest == true }) { return 8 }
         if movie != nil || tempoChanges.contains(where: { $0.length > 0 }) { return 7 }
         if tracks.contains(where: { $0.clips.contains { if case .audio(let a) = $0.content { return !a.takes.isEmpty || !a.warp.isEmpty || a.isChordTuned } else { return false } } }) { return 7 }
         if channels.contains(where: { $0.instrument?.isNewer == true }) { return 7 }
@@ -231,6 +235,7 @@ public struct Project: Codable, Equatable, Sendable {
     public var spatial = false                        // heard and mastered in three dimensions; the stereo mix stays as it is
 
     public var movie: Movie?
+    public internal(set) var scenes: [String]?         // names of the clip grid’s rows; empty ones go by their number
 
     public init() {
         var reverb = Track(name: "Reverb", kind: .bus), delay = Track(name: "Delay", kind: .bus)
@@ -265,6 +270,7 @@ extension Project {
         signatureChanges = try c.decodeIfPresent([SignatureChange].self, forKey: .signatureChanges) ?? []
         spatial = try c.decodeIfPresent(Bool.self, forKey: .spatial) ?? false
         movie = try? c.decodeIfPresent(Movie.self, forKey: .movie); if let m = movie, !m.isSound { movie = nil }
+        scenes = try c.decodeIfPresent([String].self, forKey: .scenes)
         key = try? c.decodeIfPresent(Scale.self, forKey: .key); if let k = key, !(0..<12).contains(k.root) { key = nil }
         if !tempoChanges.isEmpty || !signatureChanges.isEmpty { tidyChanges() }
     }

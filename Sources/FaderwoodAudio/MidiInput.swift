@@ -4,10 +4,21 @@ import os
 import FaderwoodCore
 import FaderwoodDSP
 
+/// A controller as macOS describes it. One can have several ports.
+public struct Gear: Hashable, Sendable {
+    public var name, manufacturer, model: String, isPhysical: Bool      // not another app, nor one of macOS’s own buses
+    public init(name: String, manufacturer: String = "", model: String = "", isPhysical: Bool = true) { self.name = name; self.manufacturer = manufacturer; self.model = model; self.isPhysical = isPhysical }
+    /// Tells this controller from others the next time it is plugged in.
+    public var key: String { [manufacturer, model, name].joined(separator: "|") }
+}
+
 /// Receives every connected MIDI controller and sends notes to the engine with no detour through the main thread.
 public final class MidiInput: @unchecked Sendable {     // shared state is guarded by `lock`
     private struct State {
+        var watched = false
+        var padTouch = Touch.normal, keyTouch = Touch.normal
         var melodic = 1000, drums = 1000, kits: Set<Int> = [], repeats: Set<Int> = []
+        var launching = false, launched: Set<Int> = [], launchpads: Set<MIDIEndpointRef> = []   // pads start clips instead of playing
         var repeating = false                           // held pads play again and again
         var sampling: Int?, sampled: Set<Int> = []      // while a pad waits to be recorded, playing it doesn’t sound
         var mapped: Set<ControlID> = []
@@ -23,9 +34,17 @@ public final class MidiInput: @unchecked Sendable {     // shared state is guard
     public var onControl: ((ControlID, Int) -> Void)?
     public var onNote: ((Int, Bool) -> Void)?
     public var onProgram: ((Int) -> Void)?
+    /// A pad was hit while the pads launch clips.
+    public var onLaunch: ((Int) -> Void)?
+    /// The same on a Launchpad, whose buttons all mean something.
+    public var onLaunchpad: ((Launchpad.Press) -> Void)?
     /// A pad was hit or let go while sampling, and when.
     public var onSample: ((Int, Bool, UInt64) -> Void)?
     public var onDevices: (([String]) -> Void)?
+    /// The same, one for each controller however many ports it has. Called just before `onDevices`.
+    public var onGear: (([Gear]) -> Void)?
+    /// Everything that arrives, as it was sent, while someone looks.
+    public var onMessage: ((MidiMessage) -> Void)? { didSet { let on = onMessage != nil; lock.withLockUnchecked { $0.watched = on } } }
 
     var only: String?       // tests listen to their own virtual keyboard, not to whatever is plugged in
     @MainActor public init(engine: AudioEngine) { self.engine = engine; raw = engine.raw }
@@ -56,8 +75,18 @@ public final class MidiInput: @unchecked Sendable {     // shared state is guard
         }
         for e in now.keys where connected[e] == nil { MIDIPortConnectSource(port, e, UnsafeMutableRawPointer(bitPattern: UInt(e))) }
         for e in connected.keys where now[e] == nil { MIDIPortDisconnectSource(port, e); release(e) }
-        connected = now
+        connected = now; let pads = Set(now.filter { Launchpad.model($0.value) != nil }.keys); lock.withLockUnchecked { $0.launchpads = pads }
+        var gear: [Gear] = []; for (e, title) in now.sorted(by: { $0.value < $1.value }) { let g = Self.gear(e, title); if !gear.contains(g) { gear.append(g) } }
+        onGear?(gear)
         onDevices?(now.values.sorted())
+    }
+    private static func gear(_ e: MIDIEndpointRef, _ title: String) -> Gear {
+        func text(_ o: MIDIObjectRef, _ k: CFString) -> String { var s: Unmanaged<CFString>?; MIDIObjectGetStringProperty(o, k, &s); return s?.takeRetainedValue() as String? ?? "" }
+        var entity = MIDIEntityRef(), device = MIDIDeviceRef()
+        guard MIDIEndpointGetEntity(e, &entity) == noErr, MIDIEntityGetDevice(entity, &device) == noErr, device != 0 else { return Gear(name: title, manufacturer: text(e, kMIDIPropertyManufacturer), model: text(e, kMIDIPropertyModel), isPhysical: false) }
+        let name = text(device, kMIDIPropertyName), maker = text(device, kMIDIPropertyManufacturer), driver = text(device, kMIDIPropertyDriverOwner)
+        let own = maker.hasPrefix("Apple") || driver.contains("RTP") || driver.contains("IAC") || name == "Network" || name == "Session 1"
+        return Gear(name: name.isEmpty ? title : name, manufacturer: maker, model: text(device, kMIDIPropertyModel), isPhysical: !own)
     }
     /// A controller was unplugged: end the notes it was holding.
     private func release(_ e: MIDIEndpointRef) {
@@ -67,8 +96,11 @@ public final class MidiInput: @unchecked Sendable {     // shared state is guard
     }
 
     public func route(melodic: Int, drums: Int, kits: Set<Int> = [], repeats: Set<Int>? = nil, mapped: Set<ControlID>) { lock.withLockUnchecked { $0.melodic = melodic; $0.drums = drums; $0.kits = kits; $0.repeats = repeats ?? kits; $0.mapped = mapped } }
+    public func touch(pads: Touch, keys: Touch) { lock.withLockUnchecked { $0.padTouch = pads; $0.keyTouch = keys } }
     /// Notes for this track choose a pad to record instead of playing it. Nil goes back to playing.
     public func sample(_ slot: Int?) { lock.withLockUnchecked { $0.sampling = slot } }
+    /// Has pads start clips of the grid instead of playing. Pads are what a controller sends on channel 10.
+    public func launchPads(_ on: Bool) { lock.withLockUnchecked { $0.launching = on } }
     /// Pads held from now on repeat at this rate. Changing it takes held pads along; nil stops them.
     public func repeatPads(_ rate: RepeatRate?) { lock.withLockUnchecked { $0.repeating = rate != nil }; ov_repeat_every(raw, rate.map { Double($0.ticks) / Double(ticksPerQuarter) } ?? 0) }
     /// Writes repeated hits into the recording, up to the moment `end`. Call it often: the engine keeps only so many.
@@ -92,13 +124,20 @@ public final class MidiInput: @unchecked Sendable {     // shared state is guard
 
     /// Also used by the on-screen keyboard and the computer keyboard.
     public func receive(_ m: MidiMessage, at host: UInt64 = mach_absolute_time(), from source: MIDIEndpointRef = 0) {
+        if lock.withLockUnchecked({ $0.watched }) { DispatchQueue.main.async { [weak self] in self?.onMessage?(m) } }
+        if lock.withLockUnchecked({ $0.launching && $0.launchpads.contains(source) }) {
+            let n: Int? = switch m { case .noteOn(_, let k, _): k; case .control(_, let k, let v) where v > 0: k; default: nil }
+            if let p = n.flatMap(Launchpad.press) { DispatchQueue.main.async { [weak self] in self?.onLaunchpad?(p) } }; return
+        }
         var slot: Int? = nil, ui: (() -> Void)?, m = m, again: (slot: Int, pitch: Int, velocity: Int, down: Bool)?
         lock.withLockUnchecked { s in
             func place(_ c: Int, _ p: Int) -> (slot: Int, pitch: Int) { let k = into(c); return (k, s.kits.contains(k) ? Pad.firstPitch + Pad.index(pitch: p, fromKeys: c != 9) : p) }
             func into(_ channel: Int) -> Int { channel == 9 && s.drums < 1000 ? s.drums : s.melodic }
             switch m {
-            case .noteOn(let c, let key, let v):
-                let to = place(c, key), p = to.pitch; s.held[source, default: []].insert(c * 128 + key)
+            case .noteOn(9, let key, _) where s.launching && s.sampling == nil: s.launched.insert(key); ui = { [weak self] in self?.onLaunch?(key) }
+            case .noteOff(9, let key) where s.launched.remove(key) != nil: break
+            case .noteOn(let c, let key, let hit):
+                let to = place(c, key), p = to.pitch, v = source == 0 ? hit : (s.kits.contains(to.slot) || to.slot == s.drums ? s.padTouch : s.keyTouch).velocity(hit); s.held[source, default: []].insert(c * 128 + key)
                 if to.slot == s.sampling { s.sampled.insert(c * 128 + key); ui = { [weak self] in self?.onNote?(p, true); self?.onSample?(p - Pad.firstPitch, true, host) }; break }
                 slot = to.slot; s.routes[c * 128 + key] = to; m = .noteOn(channel: c, pitch: p, velocity: v)
                 if s.repeating, s.repeats.contains(to.slot) { again = (to.slot, p, v, true); slot = nil; ui = { [weak self] in self?.onNote?(p, true) }; break }
