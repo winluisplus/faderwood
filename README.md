@@ -206,6 +206,9 @@ bass, so you can see how a whole song is put together. [More about it](Examples/
 (macOS 13 or later, Apple silicon or Intel)
 
 1. Open the `.dmg` and drag Faderwood into Applications.
+
+   <img src="docs/install.png" width="560" alt="The Faderwood disk window, with wooden faders and an arrow from the app to the Applications folder">
+
 2. Open Faderwood. macOS will stop it the first time, because the app isn't registered with
    Apple yet.
 3. Allow it once:
