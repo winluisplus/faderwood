@@ -4,7 +4,7 @@
 microphone, lay down a beat, record over it, and mix it into a finished song. It's free,
 it's open source, and if you have used Logic Pro you will find your way around quickly.
 
-[Get started](#get-started) · [Sample like on an MPC](#sample-like-on-an-mpc) · [Play it with an AKAI MPK](#play-it-with-an-akai-mpk) · [Shortcuts](#shortcuts) · [Free sounds](#free-sounds) · [Help out](#help-out)
+[Get started](#get-started) · [Sample like on an MPC](#sample-like-on-an-mpc) · [Mix in spatial audio](#mix-in-spatial-audio) · [Play it with an AKAI MPK](#play-it-with-an-akai-mpk) · [Shortcuts](#shortcuts) · [Free sounds](#free-sounds) · [Help out](#help-out)
 
 ![A song in Faderwood: drums, piano, guitar, bass and lead on the timeline, with the piano roll open below](docs/studio.png)
 
@@ -29,6 +29,29 @@ play the pieces back as a beat.
 - **Build the beat.** Record your playing, or fill in a step grid with a row for each pad.
 
 [How to sample, step by step](#sample-with-pads-or-keys)
+
+## Mix in spatial audio
+
+Put your listener in the middle of the band. In Faderwood you place every sound around, behind and
+above them, hear it on the headphones you already own, and export an Atmos master. It's free, like
+everything else here.
+
+![The Spatial panel seen from above: a vocal in front, piano and guitar to the sides, harmonies behind, and strings and bells overhead](docs/room.png)
+
+- **Drag sounds around the room.** Vocals in front, harmonies behind, bells overhead. The room shows
+  where everything is.
+- **Hear it on ordinary headphones.** Or play it on 5.1, 7.1 or 7.1.4 speakers.
+- **Make it move.** Drag a sound while the song plays and the movement is recorded, or send it in
+  circles around the listener.
+- **Place the echoes too.** Reverb and delay can have their own spot in the room.
+- **Keep your stereo mix.** The two live side by side in one project, so you never have to choose.
+- **Match the loudness Apple Music asks for** with one click.
+- **Export it.** An Atmos master (ADM BWF) where every placed sound keeps its own channel and
+  movement, a 3D stereo file for headphones, or surround WAV files up to 7.1.4.
+
+[How to mix in three dimensions, step by step](#mix-in-three-dimensions)
+
+<sub>Dolby Atmos is a trademark of Dolby Laboratories. Faderwood isn't made or checked by Dolby.</sub>
 
 ## Build a beat
 
