@@ -334,7 +334,7 @@ import FaderwoodCore
             let kit = s.project.tracks.first { $0.kind == .drums }!; XCTAssertEqual(kit.name, "808 Drums"); XCTAssertEqual(s.project.tracks.count, before.tracks.count + 2); XCTAssertEqual(s.padTrack?.id, kit.id, "the pads play them, though there were drums before"); XCTAssertEqual(s.playedTrack?.name, "Classic 808")
             @MainActor func peak(_ id: UUID?) -> Float { s.engine.prefetch(); s.engine.send(.noteOn(channel: 0, pitch: 36, velocity: 100), to: id!); var l = [Float](repeating: 0, count: 24_000), r = l; for k in 0..<46 { l.withUnsafeMutableBufferPointer { a in r.withUnsafeMutableBufferPointer { b in ov_render(s.engine.raw, a.baseAddress! + k * 512, b.baseAddress! + k * 512, 512, 0) } } }; s.engine.send(.noteOff(channel: 0, pitch: 36), to: id!); return l.peak }
             let bass = peak(s.selectedTrack); for _ in 0..<3 { _ = peak(s.selectedTrack) }; let kick = peak(kit.id); XCTAssertGreaterThan(bass, kick * 0.5); XCTAssertLessThan(bass, kick * 2)
-            d.settle(); d.shot("eights"); s.panel = .pads; s.selectedTrack = kit.id; d.settle(); d.shot("eights-pads"); s.undo(); XCTAssertEqual(s.project.tracks, before.tracks, "one undo takes it all away")
+            d.settle(); d.shot("eights"); s.panel = .pads; s.selectedTrack = kit.id; d.settle(); s.notice = nil; d.settle(0.3); d.shot("eights-pads"); s.undo(); XCTAssertEqual(s.project.tracks, before.tracks, "one undo takes it all away")
         }
     }
     /// The microphone opens when Record Sample is clicked, so the take begins before any sound has arrived.
