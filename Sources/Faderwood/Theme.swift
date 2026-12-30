@@ -30,7 +30,7 @@ enum Theme {
         switch n {
         case .dark: Palette(window: ns(0x232427), panel: ns(0x2B2C30), raised: ns(0x36383D), well: ns(0x1A1B1D), control: ns(0x4A4D54), line: ns(0, 0.45), hairline: ns(0xFFFFFF, 0.07), barLine: ns(0xFFFFFF, 0.13), text: ns(0xECEDEF), secondary: ns(0xA9ACB3), faint: ns(0x7F838B), playhead: ns(0xFFFFFF, 0.9))
         case .midnight: Palette(window: ns(0x0E0F12), panel: ns(0x15171B), raised: ns(0x20232A), well: ns(0x060708), control: ns(0x343943), line: ns(0, 0.6), hairline: ns(0xFFFFFF, 0.06), barLine: ns(0xFFFFFF, 0.12), text: ns(0xE6E8EC), secondary: ns(0x9CA1AC), faint: ns(0x737985), playhead: ns(0xFFFFFF, 0.9))
-        case .slate: Palette(window: ns(0x43474D), panel: ns(0x4D5157), raised: ns(0x5B6067), well: ns(0x34373C), control: ns(0x70767F), line: ns(0, 0.35), hairline: ns(0xFFFFFF, 0.07), barLine: ns(0xFFFFFF, 0.15), text: ns(0xF5F6F7), secondary: ns(0xCDD1D6), faint: ns(0xADB2B9), playhead: ns(0xFFFFFF, 0.95), record: ns(0xFF6A61), cycle: ns(0xEFC25A), play: ns(0x79D48A), mute: ns(0x7FC0F2), warning: ns(0xFFB65A))
+        case .slate: Palette(window: ns(0x28303B), panel: ns(0x303A47), raised: ns(0x3A4655), well: ns(0x1B212A), control: ns(0x526073), line: ns(0, 0.42), hairline: ns(0xFFFFFF, 0.07), barLine: ns(0xFFFFFF, 0.14), text: ns(0xF1F4F8), secondary: ns(0xB9C4D1), faint: ns(0x93A0B1), playhead: ns(0xFFFFFF, 0.92))
         case .light: Palette(window: ns(0xE8E9EB), panel: ns(0xF4F4F6), raised: ns(0xFFFFFF), well: ns(0xD3D5D9), control: ns(0xBFC3C9), line: ns(0, 0.16), hairline: ns(0, 0.06), barLine: ns(0, 0.15), text: ns(0x1D1E21), secondary: ns(0x50545B), faint: ns(0x6C7078), playhead: ns(0x111214, 0.85), record: ns(0xD4362D), cycle: ns(0xD09A1C), play: ns(0x2F9446), mute: ns(0x3C8FD4), warning: ns(0xB86A08))
         }
     }
@@ -38,7 +38,7 @@ enum Theme {
     private(set) static var accent = ns(Look.Accent.blue.hex), trackColors = colors(.standard)
     static func use(_ l: Look) {
         look = l; now = palette(l.theme); trackColors = colors(l.tracks); let c = ns(l.accent.hex)
-        accent = l.theme == .light ? c.blended(withFraction: 0.32, of: .black)! : l.theme == .slate ? c.blended(withFraction: 0.18, of: .white)! : c
+        accent = l.theme == .light ? c.blended(withFraction: 0.32, of: .black)! : c
     }
     static var isLight: Bool { look.theme == .light }
     static var scheme: ColorScheme { isLight ? .light : .dark }

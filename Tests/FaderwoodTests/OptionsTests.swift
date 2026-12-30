@@ -62,7 +62,10 @@ import XCTest
     func testLooks() {
         let d = Desk(), s = d.studio; defer { d.close() }; s.open(s.project.tracks[1].clips[0].id)
         for t in Theme.Name.allCases { s.options.look.theme = t; d.window.appearance = Theme.appearance; d.window.contentView = NSHostingView(rootView: MainView().environmentObject(s).preferredColorScheme(Theme.scheme)); d.settle(); d.shot("look-\(t.rawValue)"); s.panel = .mixer; d.settle(); d.shot("look-\(t.rawValue)-mixer"); s.panel = .editor }
-        for t in Theme.Name.allCases { let p = Theme.palette(t); for (a, b) in [(p.text, p.window), (p.text, p.panel), (p.text, p.raised), (p.secondary, p.window), (p.secondary, p.panel)] { XCTAssertGreaterThan(contrast(a, b), 4.5, "\(t)") } }
+        for t in Theme.Name.allCases { let p = Theme.palette(t); for (a, b) in [(p.text, p.window), (p.text, p.panel), (p.text, p.raised), (p.secondary, p.window), (p.secondary, p.panel)] { XCTAssertGreaterThan(contrast(a, b), 4.5, "\(t)") }
+            // No theme may look washed out: text stands well clear of what it sits on, and colours of what they light up.
+            XCTAssertGreaterThan(contrast(p.text, p.panel), 10, "\(t)"); XCTAssertGreaterThan(contrast(p.secondary, p.raised), 4.5, "\(t)"); XCTAssertGreaterThan(contrast(p.faint, p.panel), 3.5, "\(t)")
+            if t != .light { for c in [p.cycle, p.play, p.mute, p.warning] { XCTAssertGreaterThan(contrast(c, p.raised), 3.5, "\(t)") }; for c in Theme.colors(.standard) { XCTAssertGreaterThan(contrast(c, p.well), 4, "\(t)") } } }
         s.options.look.theme = .light; d.window.appearance = Theme.appearance
         for p in BottomPanel.allCases where p != .mixer { s.panel = p; if p == .pads { s.addKit() }; if p == .editor { s.open(s.project.tracks.first { $0.name == "Drums" }!.clips[0].id) }; d.settle(); d.shot("light-\(p)") }
         s.open(s.project.tracks.first { $0.name == "Audio" }!.clips[0].id); d.shot("light-audio"); s.tuning = true; d.settle(0.6); d.shot("light-tune"); s.tuning = false; s.timing = true; d.shot("light-timing"); s.timing = false; s.open(s.project.tracks.first { $0.name == "Piano" }!.clips[0].id); s.showScore = true; d.shot("light-score"); s.showScore = false
@@ -72,8 +75,8 @@ import XCTest
     }
     func testSettingsPages() {
         let d = Desk(demo: false); defer { d.close() }
-        for light in [false, true] { d.studio.options.look.theme = light ? .light : .dark; d.window.appearance = Theme.appearance
-            for p in SettingsView.Page.allCases { d.window.contentView = NSHostingView(rootView: SettingsView(page: p).environmentObject(d.studio).preferredColorScheme(Theme.scheme)); d.window.setContentSize(d.window.contentView!.fittingSize); d.settle(0.1); d.shot("settings-\(p)\(light ? "-light" : "")") } }
+        for theme in [Theme.Name.dark, .light, .slate] { d.studio.options.look.theme = theme; d.window.appearance = Theme.appearance
+            for p in SettingsView.Page.allCases { d.window.contentView = NSHostingView(rootView: SettingsView(page: p).environmentObject(d.studio).preferredColorScheme(Theme.scheme)); d.window.setContentSize(d.window.contentView!.fittingSize); d.settle(0.1); d.shot("settings-\(p)\(theme == .dark ? "" : "-\(theme)")") } }
     }
     private func contrast(_ a: NSColor, _ b: NSColor) -> Double {
         func l(_ c: NSColor) -> Double { let v = [c.redComponent, c.greenComponent, c.blueComponent].map { x -> Double in let x = Double(x); return x <= 0.03928 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }; return v[0] * 0.2126 + v[1] * 0.7152 + v[2] * 0.0722 }
