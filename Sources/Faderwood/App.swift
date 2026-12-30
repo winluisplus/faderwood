@@ -55,8 +55,8 @@ struct MainView: View {
                             Theme.line.ui.frame(height: 5).overlay(Theme.control.ui.frame(width: 36, height: 2)).contentShape(Rectangle())
                                 .onHover { if $0 { NSCursor.resizeUpDown.set() } else { NSCursor.arrow.set() } }
                                 .gesture(DragGesture(coordinateSpace: .global).onChanged { d in if from == nil { from = height }; height = from! - d.translation.height }.onEnded { _ in from = nil })
-                            Group { switch p { case .editor: EditorPanel(); case .sound: SoundPanel(); case .pads: PadsPanel(); case .mixer: MixerPanel(); case .master: MasterPanel() } }
-                                .frame(height: min(max(height, p == .mixer ? 350 : p == .pads ? 280 : p == .master ? 290 : 230), max(g.size.height - 180, 230))).background(Theme.window.ui)
+                            Group { switch p { case .editor: EditorPanel(); case .sound: SoundPanel(); case .pads: PadsPanel(); case .mixer: MixerPanel(); case .master: MasterPanel(); case .spatial: SpatialPanel() } }
+                                .frame(height: min(max(height, p == .mixer ? 350 : p == .pads ? 280 : p == .master ? 290 : p == .spatial ? 300 : 230), max(g.size.height - 180, 230))).background(Theme.window.ui)
                         }
                     }
                 }
@@ -79,7 +79,9 @@ struct MenuCommands: SwiftUI.Commands {
         CommandGroup(replacing: .saveItem) {
             Button("Save") { studio.save() }.keyboardShortcut("s"); Button("Save As…") { studio.saveAs() }.keyboardShortcut("s", modifiers: [.command, .shift])
             Divider(); Button("Import Audio…") { Commands.importAudio(studio, at: nil, track: nil) }.keyboardShortcut("i", modifiers: [.command, .shift])
+            Button("Import Movie…") { studio.chooseMovie() }.disabled(studio.isRecording || studio.importingMovie)
             Button("Add Instrument or SoundFont…") { Commands.addSound(studio) }; Button("Export…") { studio.showExport = true }.keyboardShortcut("e")
+            Divider(); Menu("Score of This Track") { ScoreMenu(track: studio.track?.playsNotes == true ? studio.selectedTrack : UUID()).environmentObject(studio) }.disabled(studio.track?.playsNotes != true); Menu("Score of Whole Song") { ScoreMenu(track: nil).environmentObject(studio) }
         }
         CommandGroup(replacing: .undoRedo) {
             Button("Undo \(studio.history.undoName ?? "")") { studio.undo() }.keyboardShortcut("z").disabled(studio.history.undoName == nil || studio.isRecording)
@@ -95,6 +97,7 @@ struct MenuCommands: SwiftUI.Commands {
         }
         CommandMenu("Play") {
             Button("Play or Stop") { studio.togglePlay() }; Button("Record") { studio.toggleRecord() }; Button("Silence All Notes") { studio.engine.panic() }.keyboardShortcut(".", modifiers: .command)
+            Divider(); Toggle("Show Movie Window", isOn: $studio.showMovie).disabled(studio.project.movie == nil)
             Divider(); Toggle("Play Notes with Computer Keyboard", isOn: $studio.typing).keyboardShortcut("k")
         }
     }
@@ -122,7 +125,7 @@ struct MenuCommands: SwiftUI.Commands {
         if e.type == .keyUp { if let p = down.removeValue(forKey: e.keyCode) { s.midi.receive(.noteOff(channel: 0, pitch: p)); return true }; return false }
         guard let w = e.window, w.attachedSheet == nil, w.sheetParent == nil, w === window, !(w.firstResponder is NSText) else { return false }
         let flags = e.modifierFlags.intersection([.command, .option, .control]), ch = e.charactersIgnoringModifiers?.lowercased().first
-        let roll = w.firstResponder is PianoRollView, tune = w.firstResponder is TuneView
+        let roll = w.firstResponder is PianoRollView || w.firstResponder is ScoreView, tune = w.firstResponder is TuneView
         if flags == .command {
             switch ch {
             case "c": s.copyClips(); return true
@@ -171,7 +174,10 @@ struct MenuCommands: SwiftUI.Commands {
         case "n": s.padRepeat.toggle()
         case "g": s.panel = s.panel == .pads ? nil : .pads
         case "l": s.panel = s.panel == .master ? nil : .master
+        case "d": s.panel = s.panel == .spatial ? nil : .spatial
         case "y": s.showLibrary.toggle()
+        case "o": let there = s.showLibrary && s.showLoops; s.showLoops = !there; s.showLibrary = true
+        case "v": if s.project.movie != nil { s.showMovie.toggle() }
         case "q": s.quantize()
         default: return false
         }

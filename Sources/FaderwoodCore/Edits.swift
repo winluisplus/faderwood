@@ -83,7 +83,9 @@ extension Project {
             if c.isAudio { c = now.reopened(c, at: start); return }
             if let loop = c.loopLength { c.loopPhase = ((c.loopPhase + d) % loop + loop) % loop }
             else if case .midi(var n) = c.content { for i in n.indices { n[i].start -= d }; c.content = .midi(n) }
-            c.length = c.end - start; c.start = start
+            c.length = c.end - start
+            if c.loopLength == nil { c.drummer?.phase += now.bar(at: start).index - now.bar(at: c.start).index }
+            c.start = start
         }
     }
     public mutating func trimClip(_ id: UUID, end newEnd: Int, audioFrames: Int? = nil) {
@@ -91,7 +93,7 @@ extension Project {
         withClip(id) { c in
             var end = max(newEnd, c.start + 60)
             if c.loopLength == nil, case .audio(let a) = c.content, let total = audioFrames {
-                end = min(end, c.start + max(60, Int(now.time(c).exactTicks(Double(total - a.offset) * a.stretch) + 1e-6)))
+                end = min(end, c.start + max(60, Int(now.time(c).exactTicks((a.warped(Double(total)) - Double(a.offset)) * a.stretch) + 1e-6)))
             }
             c.length = end - c.start
         }
@@ -120,6 +122,7 @@ extension Project {
                 guard cut > 0, cut < whole.length else { continue }
                 var left = whole, right = whole.isAudio ? now.reopened(whole, at: tick).copy(at: tick) : whole.copy(at: tick)
                 left.length = cut; right.length = whole.length - cut
+                if whole.loopLength == nil { right.drummer?.phase += now.bar(at: tick).index - now.bar(at: whole.start).index }
                 if let loop = whole.loopLength, !whole.isAudio { right.loopPhase = (whole.loopPhase + cut) % loop }
                 switch whole.content {
                 case .midi(let notes) where whole.loopLength == nil:

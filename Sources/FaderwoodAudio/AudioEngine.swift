@@ -14,9 +14,9 @@ import FaderwoodDSP
     private var sources: [String: AudioSource] = [:]
     public private(set) var missingFiles: Set<String> = []
     private var stretched: [StretchKey: AudioSource] = [:], failedStretch: Set<StretchKey> = []
-    private var voices: [String: VoiceTrack] = [:], listening: Set<String> = []
+    private var voices: [String: VoiceTrack] = [:], chordTracks: [String: ChordTrack] = [:], listening: Set<String> = []
     private var queue: [StretchKey] = [], working: [StretchKey: Task<Void, Error>] = [:], settle: Task<Void, Never>?
-    private let cache: URL
+    public let cache: URL
     /// Problems by instrument or effect id, for the UI to show in place.
     public private(set) var failures: [UUID: String] = [:]
     private var project = Project()
@@ -32,6 +32,19 @@ import FaderwoodDSP
     private var chosenOutput: String?
     private var observer: NSObjectProtocol?
     private var exporting = false
+    /// Off for an engine that only makes files.
+    public var playsAloud = true
+    private let monitor = SpatialMonitor()
+    /// A spatial mix is made for headphones unless this is on. Speakers get as many channels as the output has, up to 7.1.4.
+    public private(set) var spatialSpeakers = false
+    /// The speakers in use for a spatial mix. Nil on headphones and on ordinary stereo speakers.
+    public private(set) var surround: OvSpatialLayout?
+    public func listen(onSpeakers on: Bool) {
+        guard on != spatialSpeakers else { return }
+        spatialSpeakers = on; monitor.headphones = !on
+        if isRunning, on || surround != nil { start(outputUID: chosenOutput) }
+        if !exporting { publish(snapshot(project)) }
+    }
 
     /// `cache` keeps processed versions of recordings; it can be emptied at any time.
     public init(library: SoundLibrary, cache: URL? = nil) {
@@ -54,9 +67,11 @@ import FaderwoodDSP
                 AudioUnitSetProperty(u, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &d, 4)
             }
         }
-        let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
-        output.attach(Self.makeSource(raw, format))
-        output.connect(output.attachedNodes.first { $0 is AVAudioSourceNode }!, to: output.mainMixerNode, format: format)
+        surround = spatialSpeakers ? AudioDevices.all().first { $0.id == device }.flatMap { $0.outputs >= 12 ? OV_SPATIAL_7_1_4 : $0.outputs >= 8 ? OV_SPATIAL_7_1 : $0.outputs >= 6 ? OV_SPATIAL_5_1 : nil } : nil
+        let tag = surround == OV_SPATIAL_7_1_4 ? kAudioChannelLayoutTag_Atmos_7_1_4 : surround == OV_SPATIAL_7_1 ? kAudioChannelLayoutTag_MPEG_7_1_C : surround == OV_SPATIAL_5_1 ? kAudioChannelLayoutTag_MPEG_5_1_A : kAudioChannelLayoutTag_Stereo
+        let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channelLayout: AVAudioChannelLayout(layoutTag: tag)!)
+        let node = surround == nil ? Self.makeSource(raw, monitor, format) : Self.makeSurround(raw, format)
+        output.attach(node); output.connect(node, to: surround == nil ? output.mainMixerNode : output.outputNode, format: format)
         do { try output.start(); isRunning = true; outputError = nil }
         catch { outputError = "Faderwood can’t use the sound output. Choose another one in Settings." }
         outputLatency = AudioDevices.latency(device, kAudioObjectPropertyScopeOutput)
@@ -69,11 +84,21 @@ import FaderwoodDSP
             }
         }
     }
-    private nonisolated static func makeSource(_ raw: OpaquePointer, _ format: AVAudioFormat) -> AVAudioSourceNode {
+    private nonisolated static func makeSource(_ raw: OpaquePointer, _ monitor: SpatialMonitor, _ format: AVAudioFormat) -> AVAudioSourceNode {
         AVAudioSourceNode(format: format) { _, stamp, frames, list in
             let b = UnsafeMutableAudioBufferListPointer(list)
             guard b.count == 2, let l = b[0].mData, let r = b[1].mData else { return noErr }
-            ov_render(raw, l.assumingMemoryBound(to: Float.self), r.assumingMemoryBound(to: Float.self), Int32(frames), stamp.pointee.mHostTime)
+            monitor.render(raw, l.assumingMemoryBound(to: Float.self), r.assumingMemoryBound(to: Float.self), Int(frames), stamp.pointee.mHostTime)
+            return noErr
+        }
+    }
+    private nonisolated static func makeSurround(_ raw: OpaquePointer, _ format: AVAudioFormat) -> AVAudioSourceNode {
+        let out = Planes(channels: Int(format.channelCount), frames: 0)
+        return AVAudioSourceNode(format: format) { _, stamp, frames, list in
+            let b = UnsafeMutableAudioBufferListPointer(list)
+            guard b.count == out.channels else { return noErr }
+            for (i, x) in b.enumerated() { out.pointers[i] = x.mData!.assumingMemoryBound(to: Float.self) }
+            ov_render_many(raw, out.pointers, Int32(out.channels), Int32(frames), stamp.pointee.mHostTime)
             return noErr
         }
     }
@@ -82,7 +107,7 @@ import FaderwoodDSP
     // MARK: Transport
 
     public func play(from tick: Int, countInBars: Int = 0) {
-        playedFrom = project.samples(tick); countIn = Int64((Double(countInBars * project.bar(at: tick).length) * project.samplesPerTick(at: tick)).rounded())
+        playedFrom = project.samples(tick); countIn = project.countIn(to: tick, bars: countInBars)
         ov_play(raw, playedFrom, countIn)
     }
     public func stop() { ov_stop(raw) }
@@ -96,18 +121,23 @@ import FaderwoodDSP
     }
     public func elapsedNow(at host: UInt64) -> Int64 { elapsed(at: host, latency: listeningLatency) }
     /// Seconds between the engine playing something and the listener hearing it.
-    public var listeningLatency: Double { outputLatency + Double(delays.total) / sampleRate }
+    public var listeningLatency: Double { outputLatency + Double(delays.total + headphoneDelay) / sampleRate }
+    private var headphoneDelay: Int { project.spatial && !spatialSpeakers ? monitor.delay : 0 }
     public var clock: OvClock { ov_clock(raw) }
     /// Where the listener is on the timeline right now, in samples.
     public var position: Int64 {
         let c = ov_clock(raw)
         guard c.playing != 0 else { return c.position }
-        var p = c.position + Int64(max(-0.2, min(seconds(from: c.hostTime, to: mach_absolute_time()) - outputLatency, 0.2)) * sampleRate) - Int64(delays.total)
+        var p = c.position + Int64(max(-0.2, min(seconds(from: c.hostTime, to: mach_absolute_time()) - outputLatency, 0.2)) * sampleRate) - Int64(delays.total + headphoneDelay)
         let a = project.samples(project.cycle.start), b = project.samples(project.cycle.end)
         let round = project.cycle.on && b > a && c.position < b && c.elapsed > c.position - playedFrom     // the cycle has come round at least once
         if round { while p < a { p += b - a } } else { p = max(p, playedFrom - countIn) }
         if project.cycle.on, c.position < b, p >= b { p = a + (p - b) % max(b - a, 1) }
         return p
+    }
+    /// When something has to reach the sound output to be heard together with a place in the song that is still to come.
+    public func hostTime(of tick: Int) -> UInt64 {
+        mach_absolute_time() + AVAudioTime.hostTime(forSeconds: max(Double(project.samples(tick) - position) / sampleRate - outputLatency, 0))
     }
     public func peak(_ id: UUID) -> (Float, Float) {
         guard let s = slots[id] else { return (0, 0) }
@@ -120,11 +150,11 @@ import FaderwoodDSP
     // MARK: Project
 
     public func open(audioFolder: URL) {
-        if audioFolder != self.audioFolder { loadedPads = [:]; sources = [:]; missingFiles = []; voices = [:]; listening = []; stretched = [:]; failedStretch = []; queue = []; for t in working.values { t.cancel() } }
+        if audioFolder != self.audioFolder { loadedPads = [:]; sources = [:]; missingFiles = []; voices = [:]; chordTracks = [:]; listening = []; stretched = [:]; failedStretch = []; queue = []; for t in working.values { t.cancel() } }
         self.audioFolder = audioFolder
     }
     public func forget(file: String) {
-        loadedPads = [:]; sources[file] = nil; missingFiles.remove(file); voices[file] = nil; listening.remove(file); stretched = stretched.filter { $0.key.file != file }; failedStretch = failedStretch.filter { $0.file != file }
+        loadedPads = [:]; sources[file] = nil; missingFiles.remove(file); voices[file] = nil; chordTracks[file] = nil; listening.remove(file); listening.remove("chords " + file); stretched = stretched.filter { $0.key.file != file }; failedStretch = failedStretch.filter { $0.file != file }
         for (k, t) in working where k.file == file { t.cancel() }
     }
     public func source(_ file: String) -> AudioSource? {
@@ -146,6 +176,18 @@ import FaderwoodDSP
         }
         return nil
     }
+    /// The notes inside chords. Nil while they are still being looked for.
+    public func chords(_ file: String) -> ChordTrack? {
+        if let v = chordTracks[file] { return v }
+        guard !listening.contains("chords " + file), let s = source(file) else { return nil }
+        listening.insert("chords " + file)
+        Task { [weak self] in
+            let v = await Task.detached(priority: .userInitiated) { ChordTrack(s) }.value
+            guard let self, self.sources[file] === s else { return }
+            self.chordTracks[file] = v; self.listening.remove("chords " + file); self.onChange?()
+        }
+        return nil
+    }
 
     // MARK: Pitch and time
 
@@ -153,7 +195,7 @@ import FaderwoodDSP
     private func heard(_ a: AudioContent) -> AudioSource? {
         guard a.isProcessed else { return sources[a.file] }
         let k = StretchKey(a)
-        return stretched[k] ?? stretched.first { $0.key.file == k.file && $0.key.stretch == k.stretch }?.value ?? (k.stretch == 10_000_000 ? sources[a.file] : nil)
+        return stretched[k] ?? stretched.first { $0.key.file == k.file && $0.key.stretch == k.stretch && $0.key.warp == k.warp }?.value ?? (k.stretch == 10_000_000 && k.warp.isEmpty ? sources[a.file] : nil)
     }
     public func isPreparing(_ a: AudioContent) -> Bool { a.isProcessed && !missingFiles.contains(a.file) && stretched[StretchKey(a)] == nil && !hasFailed(a) }
     public func isPreparing(_ c: Clip, in p: Project) -> Bool { p.audioPieces(c).contains { isPreparing($0.content) } }
@@ -217,7 +259,7 @@ import FaderwoodDSP
         for t in p.channels {
             if let i = t.instrument { wanted.insert(i.id); prepare(i) }
             for e in t.effects { wanted.insert(e.id); prepare(e) }
-            for case .audio(let a) in t.clips.map(\.content) { _ = source(a.file) }
+            for case .audio(let a) in t.clips.map(\.content) { for f in a.files { _ = source(f) } }
         }
         prepareAudio(p)
         for id in nodes.keys where !wanted.contains(id) { nodes[id] = nil; loadedSource[id] = nil; loadedPads[id] = nil }
@@ -239,7 +281,8 @@ import FaderwoodDSP
     }
     private func snapshot(_ p: Project, _ options: SnapshotBox.Options = .init()) -> SnapshotBox {
         delays = DelayPlan(p, nodes: nodes)
-        let live = Set(p.channels.map(\.id.uuidString) + ["direct", "click"]); lines = lines.filter { live.contains($0.key) }
+        let live = Set(p.channels.flatMap { [$0.id.uuidString, "place" + $0.id.uuidString] } + ["direct", "click", "low"]); lines = lines.filter { live.contains($0.key) }
+        var options = options; if !exporting, let surround { options.layout = surround }
         return SnapshotBox(p, slots: slots, nodes: nodes, audio: heard, delays: delays, line: { name, wait in
             if self.lines[name] == nil, wait > 0 { self.lines[name] = DelayLine() }
             return self.lines[name]
@@ -350,14 +393,19 @@ import FaderwoodDSP
 
     // MARK: Export
 
-    public enum ExportFormat: String, CaseIterable, Sendable { case wav24 = "WAV, 24-bit", wav16 = "WAV, 16-bit", m4a = "M4A (AAC, 256 kbps)"
-        public var fileExtension: String { self == .m4a ? "m4a" : "wav" } }
+    public enum ExportFormat: String, CaseIterable, Sendable { case wav24 = "WAV, 24-bit", wav16 = "WAV, 16-bit", m4a = "M4A (AAC, 256 kbps)", movie = "Movie with your song"
+        case master = "Atmos master (ADM BWF)", headphones = "3D for headphones (WAV)", surround714 = "7.1.4 surround (WAV)", surround71 = "7.1 surround (WAV)", surround51 = "5.1 surround (WAV)"
+        public static let stereo: [Self] = [.wav24, .wav16, .m4a], spatial: [Self] = [.master, .headphones, .surround714, .surround71, .surround51]
+        public var isSpatial: Bool { Self.spatial.contains(self) }
+        public var fileExtension: String { self == .m4a ? "m4a" : "wav" }
+        var layout: OvSpatialLayout { switch self { case .master: OV_SPATIAL_OBJECTS; case .headphones, .surround714: OV_SPATIAL_7_1_4; case .surround71: OV_SPATIAL_7_1; case .surround51: OV_SPATIAL_5_1; default: OV_SPATIAL_OFF } } }
 
     /// Renders through the same engine that plays live, as fast as the Mac allows. Tells how loud it came out.
     @discardableResult public func export(_ p: Project, from: Int, to: Int, format: ExportFormat, url: URL, only: UUID? = nil, progress: @escaping @Sendable (Double) -> Void) async throws -> LoudnessMeter {
-        try await offline(p, from: from, to: to, only: only) { raw, start, length, late in try Self.render(raw, start: start, length: length, late: late, format: format, url: url, progress: progress) }
+        if format.isSpatial { return try await exportSpatial(p, from: from, to: to, format: format, url: url, progress: progress) }
+        return try await offline(p, from: from, to: to, only: only) { raw, start, length, late in try Self.render(raw, start: start, length: length, late: late, format: format, url: url, progress: progress) }
     }
-    private func offline<T: Sendable>(_ p: Project, from: Int, to: Int, only: UUID? = nil, _ work: @escaping @Sendable (OpaquePointer, Int64, Int64, Int) throws -> T) async throws -> T {
+    private func offline<T: Sendable>(_ p: Project, from: Int, to: Int, only: UUID? = nil, layout: OvSpatialLayout = OV_SPATIAL_OFF, _ work: @escaping @Sendable (OpaquePointer, Int64, Int64, Int) throws -> T) async throws -> T {
         guard to > from else { throw AudioError.export("There’s nothing to export yet.") }
         guard loading.isEmpty else { throw AudioError.export("Sounds are still loading. Try again in a moment.") }
         update(p); try await finishPreparing(p)
@@ -365,14 +413,16 @@ import FaderwoodDSP
         output.stop()
         for n in nodes.values { n.unit?.isRenderingOffline = true }
         for n in nodes.values { _ = n.refreshDelay() }     // some take longer when rendering offline
-        publish(snapshot(p, .init(metronome: false, monitoring: false, cycle: false, audibleOnly: only)))
+        // The stereo mix and the spatial one are separate: a song in three dimensions still exports in stereo as it always did.
+        var heard = p; heard.spatial = layout != OV_SPATIAL_OFF
+        publish(snapshot(heard, .init(metronome: false, monitoring: false, cycle: false, audibleOnly: only, layout: layout)))
         let start = p.samples(from), length = p.samples(to) - start, late = delays.total
         let raw = UncheckedPointer(raw)
         let job = Task.detached(priority: .userInitiated) { try work(raw.pointer, start, length, late) }
         let result = await withTaskCancellationHandler { await job.result } onCancel: { job.cancel() }
         ov_reset(self.raw)
         for n in nodes.values { n.unit?.isRenderingOffline = false; _ = n.refreshDelay() }
-        exporting = false; start_(); update(project)
+        exporting = false; if playsAloud { start_() }; update(project)
         return try result.get()
     }
     private func start_() { start(outputUID: chosenOutput) }
@@ -398,26 +448,63 @@ import FaderwoodDSP
         progress(1); return meter
     }
     /// Plays a stretch of the song into `each`, interleaved, 512 frames at a time.
-    private nonisolated static func play(_ raw: OpaquePointer, start: Int64, length: Int64, late: Int, progress: @Sendable (Double) -> Void, each: (UnsafeBufferPointer<Float>) throws -> Void) throws -> LoudnessMeter {
+    private nonisolated static func play(_ raw: OpaquePointer, start: Int64, length: Int64, late: Int, channels: Int = 2, headphones: Binaural? = nil, progress: @Sendable (Double) -> Void, each: (UnsafeBufferPointer<Float>) throws -> Void) throws -> LoudnessMeter {
         ov_reset(raw)
         var meter = LoudnessMeter(); let level = ov_engine_loudness(raw)!; drain(level)
         ov_play(raw, start, 0)
-        let n = 512
-        var l = [Float](repeating: 0, count: n), r = l, both = [Float](repeating: 0, count: n * 2)
-        var at: Int64 = 0, quiet = 0, blocks = 0, skip = late      // the first samples are only plug-ins filling up
+        let n = 512, made = Planes(channels: channels, frames: n), ears = Planes(channels: 2, frames: n), out = headphones == nil ? made : ears, wide = out.channels
+        var mixed = [Float](repeating: 0, count: n * wide)
+        var at: Int64 = 0, quiet = 0, blocks = 0, skip = late + (headphones?.delay ?? 0)      // the first samples are only plug-ins filling up
         // After the end, keep going until the reverb has died away (at most fifteen seconds).
         while at < length || (quiet < 48_000 / 4 && at < length + 48_000 * 15) {
             try Task.checkCancellation()
-            ov_render(raw, &l, &r, Int32(n), 0); read(level, into: &meter)
+            ov_render_many(raw, made.pointers, Int32(channels), Int32(n), 0); read(level, into: &meter)
+            headphones?.render(made, ears.channel(0), ears.channel(1), n)
             var top: Float = 0
             let from = min(skip, n); skip -= from; guard from < n else { continue }
-            for i in from..<n { both[i * 2] = l[i]; both[i * 2 + 1] = r[i]; top = max(top, abs(l[i]), abs(r[i])) }
+            mixed.withUnsafeMutableBufferPointer { m in for c in 0..<wide { let x = out.channel(c); for i in from..<n { m[i * wide + c] = x[i]; top = max(top, abs(x[i])) } } }
             quiet = top < 0.0001 ? quiet + n - from : 0
-            try both.withUnsafeBufferPointer { try each(UnsafeBufferPointer(rebasing: $0[(from * 2)...])) }
+            try mixed.withUnsafeBufferPointer { try each(UnsafeBufferPointer(rebasing: $0[(from * wide)...])) }
             at += Int64(n - from); blocks += 1
             if blocks % 64 == 0 { progress(min(Double(at) / Double(length), 1)) }
         }
         return meter
+    }
+
+    // MARK: Spatial
+
+    private func exportSpatial(_ p: Project, from: Int, to: Int, format: ExportFormat, url: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> LoudnessMeter {
+        let objects = p.spatialObjects
+        if format == .master, objects.count > Project.mostObjects { throw AudioError.export("An Atmos master has room for \(Project.mostObjects) sounds with a place of their own, and this song has \(objects.count). Set Spread to 0 on some tracks, or turn off their place.") }
+        let name = url.deletingPathExtension().lastPathComponent, version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+        return try await offline(p, from: from, to: to, layout: format.layout) { raw, start, length, late in
+            let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+            defer { try? FileManager.default.removeItem(at: temp) }
+            let meter: LoudnessMeter
+            if format == .master {
+                let file = try SpatialMaster(temp, objects: objects.count)
+                meter = try Self.play(raw, start: start, length: length, late: late, channels: Int(OV_BED) + objects.count, progress: progress) { try file.write($0) }
+                try file.close(name: name, objects: objects.map(\.name), version: version) { p.movement(objects[$0], from: start, frames: $1) }
+            } else {
+                let headphones = format == .headphones ? Binaural() : nil, channels = Int(ov_spatial_channels(Int32(format.layout.rawValue)))
+                if format == .headphones, headphones == nil { throw AudioError.export("macOS couldn’t start its 3D sound.") }
+                // Wave files keep the rear speakers before the side ones.
+                let speakers = format == .headphones ? nil : format == .surround51 ? 0x3F : format == .surround71 ? 0x63F : 0x2D63F, swap = channels >= 8 && headphones == nil
+                let writer = try WavWriter(temp, rate: sampleRate, channels: headphones == nil ? channels : 2, format: .int24, speakers: speakers)
+                var turned: [Float] = []
+                meter = try Self.play(raw, start: start, length: length, late: late, channels: channels, headphones: headphones, progress: progress) { s in
+                    guard swap else { try writer.write(s); return }
+                    turned = Array(s); for i in stride(from: 0, to: turned.count, by: channels) { turned.swapAt(i + 4, i + 6); turned.swapAt(i + 5, i + 7) }
+                    try turned.withUnsafeBufferPointer { try writer.write($0) }
+                }
+                try writer.close()
+            }
+            try Self.replace(url, with: temp); progress(1); return meter
+        }
+    }
+    /// How loud the spatial mix is, measured as 5.1, which is how Atmos music is judged.
+    public func measureSpatial(_ p: Project, from: Int, to: Int, progress: @escaping @Sendable (Double) -> Void) async throws -> LoudnessMeter {
+        try await offline(p, from: from, to: to, layout: OV_SPATIAL_5_1) { raw, start, length, late in try Self.play(raw, start: start, length: length, late: late, channels: 6, progress: progress) { _ in } }
     }
     private nonisolated static func read(_ m: OpaquePointer, into meter: inout LoudnessMeter) {
         var b = [OvLoudnessBlock](repeating: OvLoudnessBlock(), count: 64), k = 64

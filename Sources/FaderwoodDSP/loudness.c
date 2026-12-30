@@ -26,16 +26,18 @@ float ov_true_peak(OvTruePeak *t, float l, float r) {
 }
 
 // ITU-R BS.1770 K-weighting at 48 kHz, in blocks of 100 ms.
-void ov_loudness_clear(OvLoudness *m) { memset(m->z, 0, sizeof m->z); memset(&m->peaks, 0, sizeof m->peaks); m->energy = 0; m->peak = 0; m->n = 0; }
-void ov_loudness_process(OvLoudness *m, const float *L, const float *R, int n) {
+void ov_loudness_clear(OvLoudness *m) { memset(m->z, 0, sizeof m->z); memset(m->peaks, 0, sizeof m->peaks); m->energy = 0; m->peak = 0; m->n = 0; }
+static void measure(OvLoudness *m, const float *const *in, int channels, int n) {
+    static const double weight[6] = { 1, 1, 1, 0, 1.41253754462275, 1.41253754462275 };
     for (int i = 0; i < n; i++) {
-        for (int c = 0; c < 2; c++) {
-            double x = c ? R[i] : L[i], *z = m->z[c];
+        for (int c = 0; c < channels; c++) {
+            if (weight[c] == 0) continue;
+            double x = in[c][i], *z = m->z[c];
             double y = 1.53512485958697 * x + z[0]; z[0] = -2.69169618940638 * x + 1.69065929318241 * y + z[1]; z[1] = 1.19839281085285 * x - 0.73248077421585 * y;
             double k = y + z[2]; z[2] = -2 * y + 1.99004745483398 * k + z[3]; z[3] = y - 0.99007225036621 * k;
-            m->energy += k * k;
+            m->energy += k * k * weight[c];
         }
-        m->peak = fmaxf(m->peak, ov_true_peak(&m->peaks, L[i], R[i]));
+        for (int c = 0; c < channels; c += 2) m->peak = fmaxf(m->peak, ov_true_peak(&m->peaks[c / 2], in[c][i], in[c + 1][i]));
         if (++m->n == OV_LOUDNESS_BLOCK) {
             uint32_t h = atomic_load_explicit(&m->head, memory_order_relaxed);
             if (h - atomic_load_explicit(&m->tail, memory_order_acquire) < OV_LOUDNESS_RING) {
@@ -46,6 +48,8 @@ void ov_loudness_process(OvLoudness *m, const float *L, const float *R, int n) {
         }
     }
 }
+void ov_loudness_process(OvLoudness *m, const float *L, const float *R, int n) { measure(m, (const float *[]){ L, R }, 2, n); }
+void ov_loudness_surround(OvLoudness *m, const float *const *in, int n) { measure(m, in, 6, n); }
 int32_t ov_loudness_take(OvLoudness *m, OvLoudnessBlock *out, int32_t most) {
     uint32_t t = atomic_load_explicit(&m->tail, memory_order_relaxed), h = atomic_load_explicit(&m->head, memory_order_acquire); int32_t n = 0;
     while (t != h && n < most) out[n++] = m->ring[t++ % OV_LOUDNESS_RING];

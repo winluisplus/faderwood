@@ -59,21 +59,26 @@ extension Studio {
     func holdsPack(_ t: Track) -> Bool { t.isKit && t.instrument!.pads!.allSatisfy { $0.file.map(Self.packFiles.contains) ?? true } }
     /// Puts a pack on the selected drum track, whose beats then play with it, or else on a new track.
     func choose(_ pack: SamplePack) {
-        guard let folder = Self.packFolder else { return }
         let f = file, target = track.flatMap { $0.kind == .drums && (!$0.isKit || holdsPack($0)) ? $0.id : nil }, turn = UUID(); packTurn = turn
         Task {
             do {
-                try f.create()
-                let lengths = try await Task.detached { try pack.sounds.map { try pack.copy($0, from: folder, to: f.audio) } }.value
+                try f.create(); let i = try await kit(pack, into: f.audio)
                 guard f == file, packTurn == turn else { return }      // another was chosen meanwhile
-                var i = Instrument.kit(); i.name = pack.name
-                for (s, n) in zip(pack.sounds, lengths) where (0..<Pad.count).contains(s.pitch - Pad.firstPitch) { var p = Pad(name: s.name, file: pack.audioName(s), end: n); p.choke = s.choke ?? 0; i.pads![s.pitch - Pad.firstPitch] = p }
                 if let id = target, project.channel(id) != nil { edit("Change Sound") { $0.withChannel(id) { t in if t.name == t.instrument?.name { t.name = i.name }; t.instrument = i } } }
                 else { edit("Add Track") { p in selectedTrack = p.addTrack(.drums, name: i.name, instrument: i, after: selectedTrack) } }
                 selectedPad = 0; if panel == nil || panel == .sound { panel = .pads }
                 flush()
             } catch { notice = Notice(text: "“\(pack.name)” couldn’t be loaded. \(error.localizedDescription)", isError: true) }
         }
+    }
+
+    /// A pack as an instrument, with its sounds copied to where a project keeps them.
+    func kit(_ pack: SamplePack, into audio: URL) async throws -> Instrument {
+        guard let folder = Self.packFolder else { throw AudioError.unreadable(pack.name) }
+        let lengths = try await Task.detached { try pack.sounds.map { try pack.copy($0, from: folder, to: audio) } }.value
+        var i = Instrument.kit(); i.name = pack.name
+        for (s, n) in zip(pack.sounds, lengths) where (0..<Pad.count).contains(s.pitch - Pad.firstPitch) { var p = Pad(name: s.name, file: pack.audioName(s), end: n); p.choke = s.choke ?? 0; i.pads![s.pitch - Pad.firstPitch] = p }
+        return i
     }
 
     enum Cut { case hits, parts(Int) }
@@ -101,8 +106,8 @@ extension Studio {
     func chopToPads(_ c: Clip) {
         guard case .audio(let a) = c.content else { return }
         let heard = c.loopLength.map { min($0, c.length) } ?? c.length
-        let n = Int((Double(project.samples(c.start + heard) - project.samples(c.start)) / max(a.stretch, 0.01)).rounded())
-        panel = .pads; chop(Pad(name: c.name, file: a.file, start: a.offset, end: a.offset + n), name: c.name, .hits)
+        let n = Double(project.samples(c.start + heard) - project.samples(c.start)) / max(a.stretch, 0.01), from = Int(a.unwarped(Double(a.offset)).rounded()), to = Int(a.unwarped(Double(a.offset) + n).rounded())
+        panel = .pads; chop(Pad(name: c.name, file: a.file, start: from, end: to), name: c.name, .hits)
     }
     func playOnKeys() {
         guard let p = pad, p.file != nil else { return }

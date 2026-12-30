@@ -218,14 +218,18 @@ struct EditorPanel: View {
         if let c = studio.openClip.flatMap(studio.project.clip) {
             VStack(spacing: 0) {
                 switch c.content {
+                case .midi where c.drummer != nil: DrummerPanel(clip: c, drummer: c.drummer!).id(c.id)
                 case .midi:
                     PanelHeader(title: c.name) {
+                        Picker("Show", selection: $studio.showScore) { Text("Piano Roll").tag(false); Text("Score").tag(true) }.pickerStyle(.segmented).labelsHidden().fixedSize()
                         Spacer()
+                        if studio.showScore { ScoreControls(clip: c) } else {
                         Picker("Grid", selection: $studio.grid) { ForEach(Self.grids, id: \.1) { Text($0.0).tag($0.1) } }.frame(width: 140)
                         Labelled("Strength", $studio.strength); Labelled("Swing", $studio.noteSwing)
                         Button("Quantize") { studio.quantize() }.disabled(studio.grid == 0).help("Move notes to the grid (Q)")
+                        }
                     }
-                    Hosted { PianoRollView($0) }
+                    if studio.showScore { Hosted { ScoreView($0) } } else { Hosted { PianoRollView($0) } }
                 case .pattern(let p):
                     PanelHeader(title: c.name) {
                         Spacer(); RepeatControls()
@@ -262,17 +266,29 @@ struct AudioClipPanel: View {
     private func show() { tempo = String(format: "%.2f", clipTempo).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression) }
     private func commit() { if let v = Double(tempo.replacingOccurrences(of: ",", with: ".")), v > 0, abs(v - clipTempo) > 0.005 { studio.stretch(clip.id, to: v / studio.project.tempo(at: clip.start)); studio.endEdit() }; show(); editing = false }
     private func reset() {
-        studio.edit("Reset Pitch and Time") { p in p.stretchClip(clip.id, to: 1); p.setFollowsTempo(clip.id, false); p.withClip(clip.id) { c in if case .audio(var a) = c.content { a.transpose = 0; a.cents = 0; a.tuning = []; c.content = .audio(a) } } }
+        studio.edit("Reset Pitch and Time") { p in p.straighten(clip.id); p.stretchClip(clip.id, to: 1); p.setFollowsTempo(clip.id, false); p.withClip(clip.id) { c in if case .audio(var a) = c.content { a.transpose = 0; a.cents = 0; a.tuning = []; c.content = .audio(a) } } }
     }
     var body: some View {
         let seconds = studio.project.duration(clip) / sampleRate, half = max(seconds / 2, 0.01)
         PanelHeader(title: clip.name) {
-            Picker("Show", selection: $studio.tuning) { Text("Clip").tag(false); Text("Notes").tag(true) }.pickerStyle(.segmented).labelsHidden().fixedSize().help("Change the whole clip, or tune the notes of a voice")
+            Picker("Show", selection: Binding(get: { studio.side(audio) }, set: { studio.show($0) })) { Text("Clip").tag(Studio.ClipSide.clip); if !audio.takes.isEmpty { Text("Takes").tag(Studio.ClipSide.takes) }; Text("Timing").tag(Studio.ClipSide.timing); Text("Notes").tag(Studio.ClipSide.notes) }.pickerStyle(.segmented).labelsHidden().fixedSize().help(audio.takes.isEmpty ? "Change the whole clip, stretch parts of it, or tune single notes" : "Change the whole clip, choose parts of its takes, stretch parts of it, or tune single notes")
             if studio.engine.isPreparing(clip, in: studio.project) { ProgressView().controlSize(.mini); Text("Processing…").font(Theme.caption).foregroundStyle(Theme.secondary.ui) }
             Spacer()
-            if studio.tuning { TuneControls(clip: clip, audio: audio) } else { clipControls(seconds) }
+            switch studio.side(audio) {
+            case .notes: if audio.takes.isEmpty { TuneControls(clip: clip, audio: audio) }
+            case .takes: TakeControls(clip: clip, audio: audio)
+            case .timing: TimingControls(clip: clip, audio: audio)
+            case .clip: clipControls(seconds)
+            }
         }
-        if studio.tuning { Hosted { TuneView($0) } } else { sound(seconds, half) }
+        switch studio.side(audio) {
+        case .notes:
+            if audio.takes.isEmpty { Hosted { TuneView($0) } }
+            else { EmptyState(icon: "music.note.list", title: "Choose your takes first", detail: "Notes are tuned in one recording at a time. Flatten the takes when you’re happy with them, then tune each part.", action: clip.loopLength == nil ? ("Flatten Takes", { studio.flatten(clip.id) }) : nil) }
+        case .takes: Hosted { TakesView($0) }
+        case .timing: Hosted { TimingView($0) }
+        case .clip: sound(seconds, half)
+        }
     }
     @ViewBuilder private func clipControls(_ seconds: Double) -> some View {
             HStack(spacing: 5) {
@@ -281,7 +297,7 @@ struct AudioClipPanel: View {
             }.help("Type the tempo this was recorded at, and the clip stretches to fit the project")
             Toggle("Follow tempo", isOn: Binding(get: { audio.followsTempo }, set: { v in studio.edit("Follow Tempo") { $0.setFollowsTempo(clip.id, v) } })).fixedSize().help("Stretch this clip wherever the tempo changes, so it stays on the beat")
             Button("Reset") { reset() }.disabled(!audio.isProcessed && !audio.followsTempo).help("Back to the original pitch and length")
-            Text(String(format: "%.2f s", seconds)).font(Theme.value).foregroundStyle(Theme.secondary.ui).fixedSize(); Button("Make Instrument") { studio.makeSampler(from: clip) }
+            Text(String(format: "%.2f s", seconds)).font(Theme.value).foregroundStyle(Theme.secondary.ui).fixedSize(); Button("Make Instrument") { studio.makeSampler(from: clip) }.disabled(!audio.takes.isEmpty)
     }
     private func sound(_ seconds: Double, _ half: Double) -> some View {
         HStack(spacing: Theme.pad) {
@@ -294,10 +310,11 @@ struct AudioClipPanel: View {
                 Knob(label: "Fade out", value: min(audio.fadeOut / half, 1), text: String(format: "%.2f s", audio.fadeOut), initial: 0) { v in set("Fade Out") { $0.fadeOut = v * v < 0.0001 ? 0 : v * half } }
             }.frame(width: 214)
             Canvas { g, s in
-                guard let w = studio.waveform(audio.file) else { return }
-                let whole = studio.project.duration(clip), begin = studio.project.exactSamples(Double(clip.start)), pieces = studio.project.audioPieces(clip), gain = pow(10, audio.gain / 20); var p = Path()
+                let waves = Dictionary(audio.files.map { ($0, studio.waveform($0)) }, uniquingKeysWith: { x, _ in x })
+                let whole = studio.project.duration(clip), begin = studio.project.exactSamples(Double(clip.start)), pieces = studio.project.audioPieces(clip); var p = Path()
                 for x in stride(from: 0, to: s.width, by: 1) {
                     let at = whole * x / s.width, k = pieces.last { Double($0.start) <= begin + at + 0.5 } ?? pieces.first; guard let k else { break }
+                    guard begin + at < Double(k.start + k.length), begin + at >= Double(k.start) - 1, let w = waves[k.content.file] ?? nil else { continue }; let gain = pow(10, k.content.gain / 20)
                     let i = Int(k.recorded(at: begin + at) / 256), j = max(i + 1, Int(k.recorded(at: begin + at + whole / s.width) / 256)); guard i >= 0, i < w.count else { continue }
                     var v = Double(w[i..<min(j, w.count)].max() ?? 0) * gain
                     if audio.fadeIn > 0 { v *= min(at / (audio.fadeIn * sampleRate), 1) }; if audio.fadeOut > 0 { v *= min((whole - at) / (audio.fadeOut * sampleRate), 1) }

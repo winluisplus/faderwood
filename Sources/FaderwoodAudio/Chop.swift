@@ -52,6 +52,12 @@ public enum Chop {
         if first - r.lowerBound < gap * hop || s.peak(r.lowerBound, first - 240) < 0.03 * s.peak(r.lowerBound, r.upperBound) { return chosen }
         return ([r.lowerBound] + chosen).prefix(most).map { $0 }
     }
+    /// The millisecond in which a hit found by `hits` really starts, also when the sound before it still rings.
+    public static func start(of hit: Int, in s: AudioSource) -> Int {
+        let step = 48, from = max(hit - 480, 0), l = stride(from: from, to: min(hit + 960, s.frames), by: step).map { s.peak($0, $0 + step) }; guard l.count > 10 else { return hit }
+        let rise = (8..<l.count).map { l[$0] - l[($0 - 8)..<$0].max()! }; guard let top = rise.max(), top > 0 else { return hit }
+        return from + (8 + rise.firstIndex { $0 > top / 4 }!) * step
+    }
     public static func parts(_ r: Range<Int>, _ n: Int) -> [Int] { (0..<n).map { r.lowerBound + r.count * $0 / n } }
 }
 

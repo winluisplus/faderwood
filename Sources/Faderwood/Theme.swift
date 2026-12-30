@@ -14,7 +14,7 @@ enum Theme {
     static func track(_ i: Int) -> NSColor { trackColors[((i % 8) + 8) % 8] }
 
     static let gap: CGFloat = 8, small: CGFloat = 4, pad: CGFloat = 12, radius: CGFloat = 5
-    static let headerWidth: CGFloat = 268, rowHeight: CGFloat = 68, laneHeight: CGFloat = 56, rulerHeight: CGFloat = 34, changesHeight: CGFloat = 18, buttonHeight: CGFloat = 24
+    static let headerWidth: CGFloat = 268, rowHeight: CGFloat = 68, laneHeight: CGFloat = 56, rulerHeight: CGFloat = 34, changesHeight: CGFloat = 18, movieHeight: CGFloat = 46, buttonHeight: CGFloat = 24
 
     static let body = Font.system(size: 12), strong = Font.system(size: 12, weight: .semibold), caption = Font.system(size: 11), title = Font.system(size: 13, weight: .semibold)
     static let display = Font.system(size: 20, weight: .medium).monospacedDigit(), value = Font.system(size: 11).monospacedDigit()

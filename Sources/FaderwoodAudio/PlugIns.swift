@@ -62,10 +62,10 @@ public enum PlugIns {
     @MainActor static func soundBank(_ url: URL, program: Int, bank: Int) throws -> RuntimeNode {
         let s = AVAudioUnitSampler(), node: OpaquePointer
         do {
-            try s.loadSoundBankInstrument(at: url, program: UInt8(program), bankMSB: UInt8(bank == 128 ? kAUSampler_DefaultPercussionBankMSB : kAUSampler_DefaultMelodicBankMSB), bankLSB: 0)
+            try s.loadSoundBankInstrument(at: url, program: UInt8(program), bankMSB: UInt8(bank == 128 ? kAUSampler_DefaultPercussionBankMSB : kAUSampler_DefaultMelodicBankMSB), bankLSB: UInt8(bank == 128 ? 0 : bank))
             try prepare(s.auAudioUnit, state: nil); node = try start(s.auAudioUnit)
             // Preparing changes the format, which can clear the loaded sound.
-            try s.loadSoundBankInstrument(at: url, program: UInt8(program), bankMSB: UInt8(bank == 128 ? kAUSampler_DefaultPercussionBankMSB : kAUSampler_DefaultMelodicBankMSB), bankLSB: 0)
+            try s.loadSoundBankInstrument(at: url, program: UInt8(program), bankMSB: UInt8(bank == 128 ? kAUSampler_DefaultPercussionBankMSB : kAUSampler_DefaultMelodicBankMSB), bankLSB: UInt8(bank == 128 ? 0 : bank))
         } catch { throw AudioError.plugIn("The sound “\(url.lastPathComponent)” couldn’t be opened.") }
         return RuntimeNode(node, unit: s.auAudioUnit, keep: s)
     }

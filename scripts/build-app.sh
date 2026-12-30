@@ -1,9 +1,9 @@
 #!/bin/sh
-# Builds build/Faderwood.app. Signed for this Mac only: there is no developer certificate in the project.
+# Builds build/Faderwood.app, or the path it is given. Signed for this Mac only: there is no developer certificate in the project.
 set -e
 cd "$(dirname "$0")/.."
 swift build -c release --product Faderwood
-app=build/Faderwood.app
+app=${1:-build/Faderwood.app}
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$(swift build -c release --show-bin-path)/Faderwood" "$app/Contents/MacOS/Faderwood"
 cp Support/Info.plist "$app/Contents/Info.plist"

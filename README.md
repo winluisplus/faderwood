@@ -60,16 +60,24 @@ bass, so you can see how a whole song is put together. [More about it](Examples/
 ## Everything in the box
 
 - Audio, instrument and drum tracks, with looping, trimming, splitting, fades and gain
-- Recording from any input, with count-in, metronome and cycle; each audio pass is kept
+- Recording from any input, with count-in, metronome and cycle
+- Take comping: every audio pass is kept, and you choose the best parts of each
 - Piano roll with quantize strength and swing
-- Note-by-note tuning for recorded voices, with vibrato control
-- Tempo and time signature changes anywhere in a song
+- Sheet music you can edit, print, and save as PDF or MusicXML
+- Note-by-note tuning for recorded voices, with vibrato control, and for single notes inside recorded chords
+- Stretching parts of a recording, to move one hit or word into time
+- A movie beside your song, in time with it, and exported with your music
+- A drummer that writes its own beats in nine styles, and can follow your bass line
+- A loop library with 65 loops that follow your song's tempo and key, plus your own recordings
+- Tempo and time signature changes anywhere in a song, at once or gradually
 - A 16-pad sampler that records from your microphone, chops, reverses, loops and tunes
 - EQ, compressor, drive, chorus, delay, reverb and limiter
 - Mastering with a multiband compressor, stereo width, a maximizer and loudness meters
-- A synth, four drum kits and the Mac's built-in instruments, with more as free downloads
+- 110 synth sounds, four drum kits, the 220 sounds of the Roland set that comes with every Mac, and
+  over 100 free instruments to download
 - Audio Unit instruments and effects that follow the song's tempo, SFZ instruments and SoundFonts
 - Plug-in delay compensation that keeps tracks in time without holding back what you play live
+- Mixing in three dimensions, heard on headphones or surround speakers, with export to 7.1.4 and Atmos masters
 - Autosave, recovery after a crash, and export to WAV or M4A, whole or track by track
 
 ## Get started
@@ -123,7 +131,9 @@ It was made with an MPK mini 3. Other MIDI keyboards connect the same way.
 | X | Mixer | P | Editor |
 | B | Sound | Y | Library |
 | G | Pads | L | Master |
+| D | Spatial | O | Loops |
 | Q | Quantize | N | Note repeat for pads |
+| V | Movie window | | |
 | Cmd-D | Duplicate clips | Cmd-T | Split at playhead |
 | Cmd-K | Play notes from the computer keyboard | | |
 
@@ -163,6 +173,118 @@ Loudness is measured in LUFS, the unit streaming services use. Around -14 suits 
 
 Projects with pads or the new mastering effects need version 0.5.0 or later.
 
+## Record takes and keep the best parts
+
+![Three takes of a recording, with the chosen part of each in colour](docs/takes.png)
+
+Turn on the cycle and record: every time round is kept as a take. Or stop, go back and record
+over a clip, and the new recording joins it as another take. The newest one is heard, and the
+earlier ones stay quiet while you record.
+
+Double-click the clip to see its takes. Drag across a take to use that part of it, click to swap
+a whole part, and drag a cut to move it. Cuts are crossfaded, so they don’t click. **Flatten**
+turns the chosen parts into ordinary clips, which you need before tuning notes.
+
+Takes work for audio tracks. Notes played on a keyboard or pads are still added together on each
+pass. A clip that is looped, or changed in pitch or time, is left alone when you record over it.
+Projects with takes need version 0.7.0 or later.
+
+## Mix in three dimensions
+
+![The Spatial panel: a room seen from above, with sounds placed around the listener](docs/spatial.png)
+
+Press **D** and turn on **Spatial mix**. Tick **3D** beside a sound and drag it around the
+room. The knobs beside the room set its height, how far its left and right are spread, and
+how much of it the bass speaker gets. The reverb and delay can have a place too.
+
+To make a sound move, turn on **Record movement** and drag it while the song plays, or stop
+at a few places and move it at each one. **Circle** sends it around the listener. You can
+also draw the movement as automation.
+
+Listen on ordinary headphones, or on 5.1, 7.1 or 7.1.4 speakers. Your stereo mix is kept
+apart, and the master’s effects shape only that one. **Match −18 LUFS** sets the loudness
+Apple Music asks for.
+
+**Export** can make:
+
+- an Atmos master (ADM BWF), where every placed sound keeps its own channel and movement
+- a stereo file that sounds three-dimensional on headphones
+- surround WAV files in 5.1, 7.1 and 7.1.4
+
+The master follows the open ADM standard. Faderwood isn’t made or checked by Dolby, and the
+headphone sound comes from macOS, so it differs a little from Dolby’s. Try your master in
+Logic Pro or the Dolby Atmos Renderer before you send it out. Projects with a spatial mix
+need version 0.7.0 or later. Dolby Atmos is a trademark of Dolby Laboratories.
+
+## Make music for a movie
+
+![A movie above the tracks, with its own sound on a track below](docs/movie.png)
+
+Choose **File > Import Movie**, or drop a movie on the tracks. Faderwood copies it into your project,
+shows its pictures above the tracks and puts its own sound on a track, so you can turn it down or mute it.
+
+- **Watch it:** the movie window stays in time with your song and shows the exact picture when you move
+  the playhead. Press V to show or hide it, and double-click it to fill the screen.
+- **Place it:** drag the movie to move it. Drag its ends to leave out the beginning or the end.
+- **Hit a moment:** the clock beside the movie's name counts hours, minutes, seconds and frames.
+- **Finish it:** choose **File > Export** and the format **Movie with your song**. You get the movie from
+  its first picture to its last, with everything you hear in place of its own sound.
+
+A project holds one movie, in any format macOS can play, such as MP4 or MOV. Tempo changes never speed
+it up or slow it down. If you leave out the beginning, the picture is encoded again on export; otherwise
+it stays exactly as it was.
+
+## See and print your notes
+
+![A piano part as sheet music, below the tracks](docs/score.png)
+
+Double-click a clip with notes and choose **Score** at the top of the editor. What you played is written
+as sheet music, with the key, time signatures and tempos of your song. Loose playing is tidied on the page
+only: what you hear doesn't change.
+
+- **Change a note:** drag it up or down, or select it and press the arrow keys. It lands on the notes of
+  your key.
+- **Add a note:** pick a length in **Note** and double-click the staff. Double-click a note to delete it.
+- **Clef** is chosen for you. Pick treble, bass or both if you prefer. Drums get a drum staff.
+- **Shortest** sets how fine the rhythm is written. A larger value gives a simpler page.
+- **Share** prints this track or the whole song, saves a PDF, or saves a MusicXML file for notation apps.
+  The same choices are in the **File** menu.
+
+Each staff shows two lines of notes at once, and triplets are the only uneven groups it writes. There are
+no lyrics, slurs or loudness marks; add those in a notation app.
+
+## Let the drummer play
+
+![The drummer's controls, with the beat it plays shown beside them](docs/drummer.png)
+
+Choose **Add Track > Drummer**. It plays from the playhead to the end of your song, or for eight bars
+if nothing comes after it. Make its clip longer or shorter and it plays along.
+
+- **Drag the dot:** right is busier, up is louder.
+- **Style** changes the beat, and the drums with it unless you chose others.
+- **Fills**, **Swing** and **Feel** set how often it breaks, how much it swings and how loosely it plays.
+- **Kick follows** makes the kick play along with the notes of another track, like the bass.
+- **New Take** plays it a little differently, with the same settings.
+- **Turn into Notes** lets you edit every hit yourself.
+
+To use drums you already have, right-click an empty place on a drum track and choose **New Drummer Clip**.
+
+## Start from a loop
+
+![The loop browser beside a song, with a drum loop playing](docs/loops.png)
+
+Press **O** for the loops. Click one to hear it at your song's tempo, and click again to stop. Drag it to
+the timeline, or click **+** to add it at the playhead.
+
+- **Loops that come with the app** are notes, not recordings, so you can change every hit. Those with the
+  same first name, like *Night Drive Pad*, *Bass* and *Pluck*, share their chords and fit together.
+- **Song key** moves pitched loops to the key of your song when you play or add them.
+- **Your own loops:** click **+** at the top and choose a folder. They stay where they are, and each song
+  keeps its own copy of the ones it uses. Faderwood finds their tempo in the file, in its name or from
+  its length. If it guessed wrong, right-click the loop and choose **Set Tempo**.
+
+The loops were written for Faderwood, and you can use them in any song, free or sold, without credit.
+
 ## Change pitch and time
 
 Double-click an audio clip to transpose it, fine-tune it or change its length. Pitch and length
@@ -172,6 +294,21 @@ are independent, and the original recording is never changed.
 - **Keep it on the beat:** turn on **Follow tempo**, and the clip stretches wherever the tempo
   changes.
 - **Stretch by hand:** hold Option and drag the clip's right edge.
+
+## Stretch parts of a clip
+
+![The timing of a clip, with three hits pinned and one of them moved](docs/timing.png)
+
+Double-click an audio clip and choose **Timing** to fix a late hit or hold a word for longer.
+
+- **Pin a moment:** click it. A click beside a hit lands on the hit; hold Control to pin the exact
+  place.
+- **Move it:** drag the point. It lands on the grid; hold Control to move it freely. Only the parts
+  up to the points on either side stretch, so pin the hits next to it to keep them where they are.
+- **Remove a point:** double-click it. **Reset** brings back the original timing.
+
+The pitch stays the same, the clip keeps its length, and the original recording is never changed.
+Takes stretch together. Projects with clips like this need version 0.7.0 or later.
 
 ## Tune a voice
 
@@ -186,13 +323,35 @@ natural, and the original recording is never changed.
 - **Put a note back:** double-click it, or press Delete.
 - **Split or join notes:** right-click one.
 
-It works on anything that plays one note at a time, like a voice, bass or flute, but not on chords
-or a full mix. Projects with tuned notes need version 0.4.0 or later.
+It works on anything that plays one note at a time, like a voice, bass or flute. For a guitar or
+piano, see the next section. Projects with tuned notes need version 0.4.0 or later.
+
+## Change notes inside chords
+
+<img src="docs/chords.png" alt="The notes inside recorded guitar chords, with one of them moved down a semitone">
+
+Double-click a recording of a piano or guitar and choose **Notes**. When it hears chords, Faderwood
+shows every note inside them, and you can move each one while the others stay as they were: turn a
+major chord into a minor one, or fix one wrong note. If it guessed wrong, choose **One Voice** or
+**Chords** yourself.
+
+- **Move a note:** drag it up or down, or select it and press the arrow keys.
+- **Fit a scale:** pick the **Scale** of your song and click **Tune All**.
+- **Add a note it missed:** right-click where the note should be and choose **Add Note Here**.
+- **Remove a note that isn't there:** right-click it and choose **Not a Note**.
+
+It works best on a clean recording of one piano, electric piano or guitar. It can miss a note that
+doubles another one an octave higher, and long, slow strings are harder. Church organs, drums and
+full mixes don't work well. Small moves sound the most natural.
 
 ## Change tempo and time signature
 
 Click **+** next to the signature, or right-click the ruler, and type the bar where the change
 starts. `5` is bar 5, and `5.3` is its third beat. Time signatures start on bar lines.
+
+To speed up or slow down bit by bit, turn on **Gradual** and type the bar where the new tempo is
+reached. Drag the end of the wedge under the ruler to make it longer or shorter. The next tempo
+change cuts it short if it comes first.
 
 Changes appear under the ruler. Click one to edit it, drag it to move it, or right-click it to
 remove it. The tempo and signature at the top belong to the part of the song under the playhead.
@@ -202,22 +361,44 @@ Projects with changes need this version or later.
 
 ## Not included
 
-Tuning notes inside chords, stretching parts of a clip separately, loop
-libraries, automatic drummers, notation, surround, video, take comping and opening Logic
-projects. Tempo changes happen at once; gradual speeding up or slowing down needs several small
-changes.
+Opening Logic projects. Export the tracks from Logic as audio or MIDI files and import those instead.
 
 ## Free sounds
 
 Ten sample packs come with the app, under **Sample packs** in the Library. Every sound in them is in
 the public domain, so you can use them in any song: see [where they come from](Support/Packs/README.md).
-More instruments are a click away under **Free downloads**:
+**Faderwood synth.** 110 sounds you can take apart and change: supersaws, acid and house basses,
+electric pianos, organs, warm pads, string machines, brass, plucks, bells and effects.
 
-| Library | Licence |
+**Roland set in macOS.** Every Mac comes with a sound set Roland made for Apple in 1997. Faderwood
+plays 220 of its sounds and drum kits from where they are on your Mac. Nothing of it is in this
+repository, and Roland and Apple have no part in Faderwood.
+
+**Free downloads.** Over 100 recorded instruments, one click each. Pick **Free Downloads** in the
+Library, or search for what you need:
+
+| Collection | Licence |
 |---|---|
 | [VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE), Versilian Studios | CC0 |
 | [Virtuosity Drums](https://github.com/sfzinstruments/virtuosity_drums), Versilian Studios | CC0 |
 | [Salamander Grand Piano](https://github.com/sfzinstruments/SalamanderGrandPiano), Alexander Holm, retuned by Markus Fiedler | CC BY 3.0 |
+| 38 collections by FreePats, at [freepats](https://github.com/freepats) | CC0 (public domain) |
+| [Seventies Electric Piano](https://github.com/sfzinstruments/jlearman.jRhodes3c), Jeff Learman | CC BY 4.0 |
+| [Reed Electric Piano, Plucked Reed Piano, Electric Grand](https://github.com/sfzinstruments/GregSullivan.E-Pianos), Greg Sullivan | CC BY 3.0 |
+| 5 collections by Karoryfer Samples and Versilian Studios, at [sfzinstruments](https://github.com/sfzinstruments) | CC0 (public domain) |
+| 15 collections by Karoryfer Samples, at [sfzinstruments](https://github.com/sfzinstruments) | CC0 (public domain) |
+| [Jazz Double Bass, Bowed Double Bass](https://github.com/sfzinstruments/dsmolken.double-bass), D. Smolken | CC0 (public domain) |
+| [Solo Cello, Solo Cello Pizzicato](https://github.com/sfzinstruments/karoryfer-bigcat.cello), Karoryfer Samples and Bigcat Instruments | CC0 (public domain) |
+| [Solo Flute](https://github.com/sfzinstruments/Ixox.Flute), Xavier Hosxe | CC BY 4.0 |
+| [Solo Soprano Sax, Solo Alto Sax, Solo Tenor Sax, Solo Baritone Sax](https://github.com/sfzinstruments/MTG.SoloSax), Music Technology Group, Universitat Pompeu Fabra | CC BY 4.0 |
+| [Tenor Steel Drum](https://github.com/sfzinstruments/jlearman.SteelDrum), Jeff Learman | Unlicense (public domain) |
+| [Cabasa](https://github.com/sfzinstruments/kinwie.dim-cabasa), Kinwie | CC BY 4.0 |
+| [Muldjord Kit](https://github.com/freepats/muldjordkit), Lars Muldjord, FreePats | CC BY 4.0 |
+
+Sounds under a CC BY licence ask you to name their maker when you publish music made with them. The
+full list, with a link to each one, is in Settings under **Sounds and Credits**.
+
+Songs that use the newer sounds need version 0.7.0 or later.
 
 These are downloaded one instrument at a time from the Library and are not part of this
 repository. [GeneralUser GS](https://www.schristiancollins.com) is another good free set:

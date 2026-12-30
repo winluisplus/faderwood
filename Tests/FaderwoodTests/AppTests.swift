@@ -360,6 +360,7 @@ import FaderwoodCore
             let scroll = d.find(TracksView.self).enclosingScrollView!
             s.midi.receive(.program(channel: 0, number: 0)); d.settle(); let top = scroll.contentView.bounds.minY
             s.midi.receive(.program(channel: 0, number: 15)); d.settle(); XCTAssertEqual(s.selectedTrack, s.project.tracks[15].id)
+            let end = Date().addingTimeInterval(8); while abs(scroll.contentView.bounds.minY - top) <= 200, Date() < end { d.settle(0.05) }     // it scrolls smoothly, which takes longer on a busy Mac
             XCTAssertGreaterThan(abs(scroll.contentView.bounds.minY - top), 200, "the chosen track scrolls into view"); d.shot("track-16")
         }
     }
@@ -392,9 +393,9 @@ import FaderwoodCore
             let out = d.root.appendingPathComponent("mix.wav"); s.edit("Solo") { $0.withChannel(id) { $0.soloed = true } }; s.flush()
             let e = expectation(description: "export"); Task { @MainActor in try await s.engine.export(s.project, from: 0, to: bar * 6, format: .wav24, url: out) { _ in }; e.fulfill() }; wait(for: [e], timeout: 20)
             let flat = d.root.appendingPathComponent("flat.wav"); _ = try AudioFiles.convert(out, to: flat); let mix = try AudioSource(flat); let p = mix.peaks(), hit = p.firstIndex(of: p.max()!)! * 256; XCTAssertEqual(Double(hit), Double(s.project.samples(bar * 3)), accuracy: 256, "the hit plays back on bar 4")
-            // Three passes round a one-bar cycle: the last pass stays, the others are kept muted.
+            // Three passes round a one-bar cycle: they are kept as takes of one clip, and the last is heard.
             s.undo(); s.undo(); t = try record([], frames: Int(oneBar) * 3, clock: RecordClock(start: 0, cycle: (0, oneBar)), began: 0, until: oneBar * 3)
-            XCTAssertEqual(t.count, 3); XCTAssertEqual(t.filter(\.muted).count, 2); XCTAssertEqual(Set(t.flatMap(\.clips).map(\.start)), [0]); XCTAssertFalse(t[0].muted)
+            XCTAssertEqual(t.count, 1); XCTAssertEqual(t[0].clips.count, 1); XCTAssertEqual(t[0].clips[0].start, 0); if case .audio(let a) = t[0].clips[0].content { XCTAssertEqual(a.takes.count, 3); XCTAssertEqual(a.parts.map(\.take), [a.takes[2].id]) }
         }
     }
 }

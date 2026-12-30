@@ -19,7 +19,7 @@ struct DelayPlan: Equatable {
             min((t.instrument.flatMap { nodes[$0.id]?.delay } ?? 0) + t.effects.prefix(Int(OV_MAX_FX)).reduce(0) { $0 + ($1.bypassed ? 0 : nodes[$1.id]?.delay ?? 0) }, Int(OV_MAX_DELAY) / 3)
         }
         for t in p.channels { tracks[t.id] = through(t) }
-        slowestTrack = p.tracks.map { tracks[$0.id]! }.max() ?? 0; slowestBus = p.buses.map { tracks[$0.id]! }.max() ?? 0; master = tracks[p.master.id]!
+        slowestTrack = p.tracks.map { tracks[$0.id]! }.max() ?? 0; slowestBus = p.buses.map { tracks[$0.id]! }.max() ?? 0; master = p.spatial ? 0 : tracks[p.master.id]!     // a spatial mix goes without the master’s effects
     }
 }
 
@@ -36,11 +36,12 @@ final class SnapshotBox {
         return UnsafePointer(p)
     }
 
-    struct Options { var metronome = true, monitoring = true, cycle = true, audibleOnly: UUID? }
+    struct Options { var metronome = true, monitoring = true, cycle = true, audibleOnly: UUID?, layout = OV_SPATIAL_7_1_4 }
 
     init(_ p: Project, slots: [UUID: Int], nodes: [UUID: RuntimeNode], audio: (AudioContent) -> AudioSource?, delays: DelayPlan, line: (String, Int) -> DelayLine?, options: Options = Options()) {
         raw = .allocate(capacity: 1); raw.initialize(to: OvSnapshot())
-        var tracks: [OvTrack] = []
+        var tracks: [OvTrack] = [], objects: [UUID: Int] = [:]
+        for (i, o) in p.spatialObjects.enumerated() where objects[o.channel] == nil { objects[o.channel] = i }
         for t in p.channels {
             guard let slot = slots[t.id] else { continue }
             var o = OvTrack()
@@ -64,6 +65,15 @@ final class SnapshotBox {
                 keep.append(n); o.instrument = slotFor(n, i.values); o.instrument.lag = Int32(late); late += n.delay
                 if let z = n.zones { keep.append(z); o.instrument.zones = UnsafePointer(z.zones.baseAddress); o.instrument.zoneCount = Int32(z.count) }
             }
+            if p.spatial, t.kind != .master {
+                o.low = Float(t.low ?? 0)
+                if let place = t.place {
+                    o.placed = 1; o.object = Int32(objects[t.id] ?? Int(OV_MAX_OUT)); o.place = (Float(place.x), Float(place.y), Float(place.z)); o.spread = Float(place.spread)
+                    // It passes the buses by, so it waits for them here.
+                    o.placeWait = t.kind == .bus ? 0 : Int32(delays.slowestBus)
+                    if let d = line("place" + t.id.uuidString, Int(o.placeWait)) { keep.append(d); o.placeLine = d.raw }
+                }
+            }
             var fx: [OvSlot] = []
             for e in t.effects.prefix(Int(OV_MAX_FX)) {
                 guard let n = nodes[e.id] else { continue }
@@ -75,11 +85,11 @@ final class SnapshotBox {
             var notes: [OvNote] = [], regions: [OvRegion] = []
             for c in t.clips where !c.muted {
                 if case .audio(let a) = c.content {
-                    let fades = (Int64(a.fadeIn * sampleRate), Int64(a.fadeOut * sampleRate)), gain = Float(pow(10, a.gain / 20))
+                    let fades = (Int64(a.fadeIn * sampleRate), Int64(a.fadeOut * sampleRate))
                     for k in p.audioPieces(c) {
                         guard let s = audio(k.content) else { continue }
                         keep.append(s)
-                        regions.append(OvRegion(start: k.start, length: k.length, offset: k.offset, fadeIn: fades.0, fadeOut: fades.1, into: k.into, whole: k.whole, seamIn: k.seamIn, seamOut: k.seamOut, gain: gain, source: s.raw))
+                        regions.append(OvRegion(start: k.start, length: k.length, offset: k.offset, fadeIn: fades.0, fadeOut: fades.1, into: k.into, whole: k.whole, seamIn: k.seamIn, seamOut: k.seamOut, gain: Float(pow(10, k.content.gain / 20)), source: s.raw))
                     }
                 } else {
                     for n in c.soundingNotes {
@@ -92,14 +102,17 @@ final class SnapshotBox {
             o.notes = store(notes); o.noteCount = Int32(notes.count)
             o.regions = store(regions); o.regionCount = Int32(regions.count)
             func curve(_ a: AutomationTarget) -> OvCurve {
-                let pts = (t.automation[a.rawValue] ?? []).map { OvPoint(position: p.samples($0.tick), value: Float(a == .pan ? $0.value * 2 - 1 : $0.value)) }
+                let pts = (t.automation[a.rawValue] ?? []).map { OvPoint(position: p.samples($0.tick), value: Float([.pan, .placeX, .placeY].contains(a) ? $0.value * 2 - 1 : $0.value)) }
                 return OvCurve(points: store(pts), count: Int32(pts.count))
             }
             o.volumeCurve = curve(.volume); o.panCurve = curve(.pan); o.sendCurves = (curve(.sendA), curve(.sendB))
+            if o.placed != 0 { o.placeCurves = (curve(.placeX), curve(.placeY), curve(.placeZ)) }
             tracks.append(o)
         }
         raw.pointee.directWait = Int32(delays.slowestBus); raw.pointee.clickWait = Int32(delays.total)
         if let d = line("direct", delays.slowestBus) { keep.append(d); raw.pointee.directLine = d.raw }
+        raw.pointee.spatial = p.spatial ? Int32(options.layout.rawValue) : 0
+        if p.spatial, let d = line("low", delays.slowestBus) { keep.append(d); raw.pointee.lowLine = d.raw }
         if let d = line("click", delays.total) { keep.append(d); raw.pointee.clickLine = d.raw }
         raw.pointee.tracks = store(tracks); raw.pointee.trackCount = Int32(tracks.count)
         raw.pointee.cycleStart = p.samples(p.cycle.start); raw.pointee.cycleEnd = p.samples(p.cycle.end)

@@ -79,7 +79,7 @@ private struct Readings: View {
             row("Now", lufsText(m.momentary)); row("Last 3 seconds", lufsText(m.shortTerm))
             row("True peak", m.truePeak.map { String(format: "%.1f dB", $0) } ?? "–", hot: (m.truePeak ?? -9) > -0.05)
             HStack(spacing: Theme.gap) { Meter(id: studio.project.master.id, vertical: false).frame(height: 9) }
-            Text("Play the song from start to end to measure it, or let Match Loudness do it.").font(Theme.caption).foregroundStyle(Theme.faint.ui).fixedSize(horizontal: false, vertical: true)
+            Text(studio.project.spatial ? "These effects shape the stereo mix. While the spatial mix is on, you hear and measure that instead." : "Play the song from start to end to measure it, or let Match Loudness do it.").font(Theme.caption).foregroundStyle(Theme.faint.ui).fixedSize(horizontal: false, vertical: true)
         }.padding(Theme.pad).frame(width: 190, alignment: .leading).background(RoundedRectangle(cornerRadius: Theme.radius).fill(Theme.panel.ui))
     }
     private func row(_ n: String, _ v: String, hot: Bool = false) -> some View {

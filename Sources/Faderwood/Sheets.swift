@@ -49,17 +49,30 @@ struct ExportSheet: View {
         VStack(alignment: .leading, spacing: Theme.pad) {
             Text("Export").font(.title2.bold())
             Form {
-                Picker("Format", selection: $format) { ForEach(AudioEngine.ExportFormat.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
-                Picker("Range", selection: $cycleOnly) { Text("Whole project").tag(false); Text("Cycle range").tag(true) }
-                Toggle("Export each track as its own file", isOn: $stems)
+                Picker("Format", selection: $format) { ForEach(AudioEngine.ExportFormat.stereo, id: \.self) { Text($0.rawValue).tag($0) }; if studio.project.spatial { Divider(); ForEach(AudioEngine.ExportFormat.spatial, id: \.self) { Text($0.rawValue).tag($0) } }; if studio.project.movie != nil { Divider(); Text(AudioEngine.ExportFormat.movie.rawValue).tag(AudioEngine.ExportFormat.movie) } }
+                if format != .movie { Picker("Range", selection: $cycleOnly) { Text("Whole project").tag(false); Text("Cycle range").tag(true) } }
+                if !format.isSpatial, format != .movie { Toggle("Export each track as its own file", isOn: $stems) }
+                if let n = note { Text(n).font(Theme.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }.disabled(studio.exportProgress != nil)
             if let p = studio.exportProgress { ProgressView("Exporting", value: p) }
-            HStack { Spacer(); Button("Cancel") { studio.showExport = false }.keyboardShortcut(.cancelAction).disabled(studio.exportProgress != nil); Button("Export…", action: go).keyboardShortcut(.defaultAction).disabled(studio.exportProgress != nil || (studio.project.contentEnd == 0 && !cycleOnly)) }
-        }.padding(20).frame(width: 420)
+            HStack { Spacer(); Button("Cancel") { studio.showExport = false }.keyboardShortcut(.cancelAction).disabled(studio.exportProgress != nil); Button("Export…", action: go).keyboardShortcut(.defaultAction).disabled(studio.exportProgress != nil || (format != .movie && studio.project.contentEnd == 0 && !cycleOnly)) }
+        }.padding(20).frame(width: 420).onAppear { if studio.project.spatial, studio.panel == .spatial { format = .master } }
+    }
+    private var note: String? {
+        switch format {
+        case .master: "Every placed sound keeps its own channel and movement. The file follows the open ADM standard and hasn’t been checked by Dolby. Try it in Logic Pro or the Dolby Atmos Renderer before you send it out. Music services also want the stereo mix, exported separately."
+        case .movie: "From the movie’s first picture to its last, with everything you hear in place of its own sound. Music before or after the movie is left out."
+        case .headphones: "An ordinary stereo file that sounds three-dimensional on headphones."
+        default: nil
+        }
     }
     private func go() {
-        let p = NSSavePanel(), base = studio.isUntitled ? "My Song" : studio.file.name
-        p.nameFieldStringValue = stems ? base + " tracks" : base + "." + format.fileExtension
+        if format == .movie {
+            let p = NSSavePanel(), mp4 = ["mp4", "m4v"].contains(studio.movieURL?.pathExtension.lowercased() ?? ""); p.nameFieldStringValue = (studio.isUntitled ? studio.project.movie?.name ?? "Movie" : studio.file.name) + (mp4 ? ".mp4" : ".mov"); p.allowedContentTypes = [mp4 ? .mpeg4Movie : .quickTimeMovie]
+            if p.runModal() == .OK, let u = p.url { studio.exportMovie(to: u) }; return
+        }
+        let stems = stems && !format.isSpatial, p = NSSavePanel(), base = studio.isUntitled ? "My Song" : studio.file.name
+        p.nameFieldStringValue = stems ? base + " tracks" : base + (format == .master ? " Atmos" : format == .headphones ? " 3D" : format == .surround714 ? " 7.1.4" : format == .surround71 ? " 7.1" : format == .surround51 ? " 5.1" : "") + "." + format.fileExtension
         if !stems { p.allowedContentTypes = [format == .m4a ? .mpeg4Audio : .wav] }
         if p.runModal() == .OK, let u = p.url { studio.export(format, cycleOnly: cycleOnly, stems: stems, to: u) }
     }
@@ -90,6 +103,7 @@ struct SettingsView: View {
             }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tabItem { Label("Controllers", systemImage: "pianokeys") }
             ScrollView { VStack(alignment: .leading, spacing: Theme.gap) {
                 Text("Faderwood is free software under the GNU General Public License, version 3 or later.")
+                Text("The Roland set in the Library comes with macOS, © 1997 Roland Corporation. Faderwood plays it from there; Roland and Apple have no part in Faderwood.").foregroundStyle(.secondary)
                 ForEach(RemoteInstrument.libraries, id: \.id) { l in VStack(alignment: .leading) { Link(l.title, destination: URL(string: l.page)!); Text("\(l.credit). \(l.licence).").foregroundStyle(.secondary) } }
                 VStack(alignment: .leading) { Link("GeneralUser GS by S. Christian Collins", destination: URL(string: "https://www.schristiancollins.com")!); Text("A free SoundFont with a full set of instruments. Download it from the author’s site, then add it with the + button in the Library.").foregroundStyle(.secondary) }
             }.padding(20).frame(maxWidth: .infinity, alignment: .leading) }.tabItem { Label("Sounds and Credits", systemImage: "music.note.list") }

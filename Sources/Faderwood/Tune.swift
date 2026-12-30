@@ -4,14 +4,18 @@ import FaderwoodCore
 import SwiftUI
 
 extension Studio {
-    /// The notes of a voice in a clip. Nil while they are still being looked for.
+    /// Whether a recording is shown as chords or as one voice. Nil until it is known.
+    func showsChords(_ a: AudioContent) -> Bool? { a.tuning.isEmpty ? a.chords ?? engine.chords(a.file)?.isChords : a.isChordTuned }
+    /// The notes as they were detected.
+    private func foundNotes(_ a: AudioContent) -> [SungNote]? { showsChords(a).flatMap { $0 ? engine.chords(a.file)?.notes : engine.voice(a.file)?.notes } }
+    /// The notes in a clip. Nil while they are still being looked for.
     func sungNotes(_ c: Clip) -> [SungNote]? {
         guard case .audio(let a) = c.content else { return nil }
-        return a.tuning.isEmpty ? engine.voice(a.file)?.notes : a.tuning
+        return a.tuning.isEmpty ? foundNotes(a) : a.tuning
     }
     func tune(_ name: String, key: String? = nil, _ f: (inout [SungNote]) -> Void) {
-        guard let id = openClip, let c = project.clip(id), case .audio(let a) = c.content, let found = a.tuning.isEmpty ? engine.voice(a.file)?.notes : a.tuning else { return }
-        edit(name, key: key) { $0.editTuning(id, found: engine.voice(a.file)?.notes ?? found, f) }
+        guard let id = openClip, let c = project.clip(id), case .audio(let a) = c.content, let found = foundNotes(a) ?? (a.tuning.isEmpty ? nil : a.tuning) else { return }
+        edit(name, key: key) { $0.editTuning(id, found: found, f) }
     }
     /// The chosen notes, or all of them when none is chosen.
     func isTarget(_ n: SungNote) -> Bool { selectedSung.isEmpty || selectedSung.contains(n.id) }
@@ -26,22 +30,33 @@ extension Studio {
     }
     func restoreNotes() { let s = selectedSung; tune("Back to Original") { n in for i in n.indices where s.contains(n[i].id) { n[i].shift = 0; n[i].steady = 0 } } }
     func splitNote(_ id: Int, at frame: Int) {
-        guard let c = openClip.flatMap(project.clip), case .audio(let a) = c.content, let v = engine.voice(a.file) else { return }
+        guard let c = openClip.flatMap(project.clip), case .audio(let a) = c.content, let chords = showsChords(a) else { return }; let v = chords ? nil : engine.voice(a.file)
         tune("Split Note") { n in
             guard let i = n.firstIndex(where: { $0.id == id }), frame - n[i].start >= 2_400, n[i].end - frame >= 2_400 else { return }
-            var b = n[i]; b.start = frame; b.pitch = v.middle(frame, b.end) ?? b.pitch; n[i].end = frame; n[i].pitch = v.middle(n[i].start, frame) ?? n[i].pitch; n.insert(b, at: i + 1)
+            var b = n[i]; b.start = frame; b.pitch = v?.middle(frame, b.end) ?? b.pitch; n[i].end = frame; n[i].pitch = v?.middle(n[i].start, frame) ?? n[i].pitch; n.insert(b, at: i + 1)
         }
     }
     func joinNote(_ id: Int) {
-        guard let c = openClip.flatMap(project.clip), case .audio(let a) = c.content, let v = engine.voice(a.file) else { return }
+        guard let c = openClip.flatMap(project.clip), case .audio(let a) = c.content, let chords = showsChords(a) else { return }; let v = chords ? nil : engine.voice(a.file)
         tune("Join Notes") { n in
-            guard let i = n.firstIndex(where: { $0.id == id }), i + 1 < n.count else { return }
-            n[i].end = n[i + 1].end; n[i].pitch = v.middle(n[i].start, n[i].end) ?? n[i].pitch; n.remove(at: i + 1)
+            guard let i = n.firstIndex(where: { $0.id == id }), let k = Self.next(n, i) else { return }
+            n[i].end = n[k].end; n[i].pitch = v?.middle(n[i].start, n[i].end) ?? n[i].pitch; n.remove(at: k)
         }
     }
+    /// The note that comes after one: of the same voice, or on the same key inside chords.
+    static func next(_ n: [SungNote], _ i: Int) -> Int? { n[(i + 1)...].firstIndex { $0.key == n[i].key } }
+    /// A note the search missed. It lasts as long as what sounds with it.
+    func addNote(_ pitch: Double, at frame: Int) {
+        let key = Int(pitch.rounded()); guard (0...127).contains(key) else { return }
+        tune("Add Note") { n in
+            let near = n.filter { $0.start <= frame && $0.end > frame }.min { abs($0.pitch - pitch) < abs($1.pitch - pitch) }
+            n.append(SungNote(start: near?.start ?? max(0, frame - 2_400), end: near?.end ?? frame + 24_000, pitch: Double(key), key: key))
+        }
+    }
+    func removeNotes() { let s = selectedSung; tune("Remove Note") { $0.removeAll { s.contains($0.id) } }; selectedSung = [] }
 }
 
-/// The notes of a recorded voice, drawn where they are heard. Drag one up or down to retune it.
+/// The notes of a recorded voice or of chords, drawn where they are heard. Drag one up or down to retune it.
 final class TuneView: PitchView {
     private enum Drag { case none, move(CGPoint, Int, [SungNote]), select(CGPoint, Set<Int>) }
     private var drag = Drag.none, band: NSRect?, placed: UUID?
@@ -55,7 +70,7 @@ final class TuneView: PitchView {
     /// Where a clip shows each part of its recording: one stretch of sound after another, repeats included.
     private struct Part { let piece: AudioPiece, end: Int64 }
     private func parts(_ c: Clip) -> [Part] { let p = studio.project.audioPieces(c); return p.indices.map { Part(piece: p[$0], end: $0 + 1 < p.count ? p[$0 + 1].start : p[$0].start + p[$0].length) } }
-    private func x(_ frame: Double, _ k: Part) -> CGFloat { x(sample: Double(k.piece.start) - Double(k.piece.offset) + frame * k.piece.content.stretch) }
+    private func x(_ frame: Double, _ k: Part) -> CGFloat { x(sample: k.piece.sample(of: frame)) }
     private func x(sample: Double) -> CGFloat { keys + CGFloat(studio.project.exactTicks(sample)) * span.pointsPerTick - span.scroll }
     private func sample(_ x: CGFloat) -> Double { studio.project.exactSamples(Double((x - keys + span.scroll) / span.pointsPerTick)) }
     /// The boxes a note has on screen, one in every part that plays it.
@@ -77,11 +92,11 @@ final class TuneView: PitchView {
         Theme.well.setFill(); bounds.fill(); drawGrid(g)
         let from = max(x(c.start), keys), to = max(x(c.end), keys)
         Theme.well.withAlphaComponent(0.6).setFill(); NSRect(x: keys, y: top, width: from - keys, height: bounds.height).fill(); NSRect(x: to, y: top, width: bounds.width, height: bounds.height).fill()
-        guard let notes = studio.sungNotes(c), let v = studio.engine.voice(a.file) else {
+        let chords = studio.showsChords(a), v = chords == false ? studio.engine.voice(a.file) : nil
+        guard let notes = studio.sungNotes(c), chords == true || v != nil else {
             message(studio.engine.missingFiles.contains(a.file) ? "The audio file is missing." : "Finding the notes…"); drawKeys(g, color); return
         }
-        if notes.isEmpty { message("No notes found. Tuning needs one voice, or an instrument playing one note at a time."); drawKeys(g, color); return }
-        if drawn.0 != notes || drawn.1.count != v.pitch.count { drawn = (notes, v.shifts(notes)) }
+        if notes.isEmpty { message(chords == true ? "No notes found. Chords need a clear sound, like a piano or guitar without drums." : "No notes found. Choose Chords if several notes sound at once."); drawKeys(g, color); return }
         g.saveGState(); NSBezierPath(rect: plot).addClip()
         let ks = parts(c)
         for n in notes {
@@ -94,7 +109,13 @@ final class TuneView: PitchView {
                 let left = max(r.minX, keys); if r.maxX - left > 30 { label(name(n.pitch + n.shift + t), NSRect(x: left + 1, y: r.minY - 15, width: r.maxX - left, height: row), on ? Theme.text : Theme.secondary, Theme.nsValue) }     // above, clear of the line
             }
         }
-        // The line of the voice itself, as it will be heard.
+        if let v { drawLine(v, notes, ks, t) }
+        if let b = band { Theme.accent.withAlphaComponent(0.15).setFill(); b.fill(); Theme.accent.setStroke(); NSBezierPath(rect: b).stroke() }
+        g.restoreGState(); drawKeys(g, color)
+    }
+    /// The line of the voice itself, as it will be heard.
+    private func drawLine(_ v: VoiceTrack, _ notes: [SungNote], _ ks: [Part], _ t: Double) {
+        if drawn.0 != notes || drawn.1.count != v.pitch.count { drawn = (notes, v.shifts(notes)) }
         let line = NSBezierPath(), hop = VoiceTrack.hop; line.lineWidth = 1.5; line.lineJoinStyle = .round
         for k in ks {
             let i0 = max(0, Int(k.piece.recorded(at: max(Double(k.piece.start), sample(keys)))) / hop), i1 = min(v.pitch.count - 1, Int(k.piece.recorded(at: min(Double(k.end), sample(bounds.width)))) / hop); guard i1 > i0 else { continue }
@@ -105,8 +126,6 @@ final class TuneView: PitchView {
             }
         }
         Theme.well.setStroke(); line.lineWidth = 3.5; line.stroke(); Theme.text.setStroke(); line.lineWidth = 1.5; line.stroke()
-        if let b = band { Theme.accent.withAlphaComponent(0.15).setFill(); b.fill(); Theme.accent.setStroke(); NSBezierPath(rect: b).stroke() }
-        g.restoreGState(); drawKeys(g, color)
     }
     private func message(_ s: String) { label(s, NSRect(x: keys + Theme.pad, y: top + Theme.pad, width: plot.width - Theme.pad * 2, height: 16), Theme.secondary) }
     /// The nearest note, and how far off it is when that matters.
@@ -144,14 +163,16 @@ final class TuneView: PitchView {
     }
     override func mouseUp(with e: NSEvent) { drag = .none; band = nil; needsDisplay = true; studio.endEdit() }
     override func menu(for e: NSEvent) -> NSMenu? {
-        let q = point(e); guard let n = hit(q), let c = clip, let all = studio.sungNotes(c), let i = all.firstIndex(of: n), let f = frame(q) else { return nil }
+        let q = point(e), chords = audio.flatMap(studio.showsChords) == true
+        if chords, hit(q) == nil, plot.contains(q), let f = frame(q), let a = audio { let s = studio, p = 127 - Double((q.y - top + scrollY - row / 2) / row) - a.transposition; return menu([("Add Note Here", true, { s.addNote(p, at: f) })]) }
+        guard let n = hit(q), let c = clip, let all = studio.sungNotes(c), let i = all.firstIndex(of: n), let f = frame(q) else { return nil }
         if !studio.selectedSung.contains(n.id) { studio.selectedSung = [n.id] }
-        let s = studio, changed = all.contains { s.selectedSung.contains($0.id) && $0.isChanged }, next = i + 1 < all.count && all[i + 1].start - n.end < 4_800
+        let s = studio, changed = all.contains { s.selectedSung.contains($0.id) && $0.isChanged }, next = Studio.next(all, i).map { all[$0].start - n.end < 4_800 } ?? false
         return menu([("Back to Original", changed, { s.restoreNotes() }), nil,
-                     ("Split Here", f - n.start >= 2_400 && n.end - f >= 2_400, { s.splitNote(n.id, at: f) }), ("Join with Next Note", next, { s.joinNote(n.id) })])
+                     ("Split Here", f - n.start >= 2_400 && n.end - f >= 2_400, { s.splitNote(n.id, at: f) }), ("Join with Next Note", next, { s.joinNote(n.id) })] + (chords ? [nil, ("Not a Note", true, { s.removeNotes() })] : []))
     }
     override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityLabel() -> String? { "Notes of the voice, \(clip.flatMap(studio.sungNotes)?.count ?? 0) found, \(studio.selectedSung.count) selected" }
+    override func accessibilityLabel() -> String? { "Notes in the recording, \(clip.flatMap(studio.sungNotes)?.count ?? 0) found, \(studio.selectedSung.count) selected" }
 }
 
 /// The controls above the notes.
@@ -161,13 +182,15 @@ struct TuneControls: View {
     private var targets: [SungNote] { (studio.sungNotes(clip) ?? []).filter(studio.isTarget) }
     var body: some View {
         let some = targets, steady = some.map(\.steady).max() ?? 0
+        let chords = studio.showsChords(audio)
+        Picker("Sound", selection: Binding(get: { chords ?? false }, set: { v in studio.edit("Notes") { $0.setChords(clip.id, v) }; studio.selectedSung = [] })) { Text("One Voice").tag(false); Text("Chords").tag(true) }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(chords == nil).help("One note at a time, or several at once")
         Picker("Scale", selection: $studio.tuneScale) {
             Text("Any note").tag(Scale?.none); Divider()
             ForEach(Scale.all.filter { !$0.minor }, id: \.self) { Text($0.name).tag(Optional($0)) }; Divider()
             ForEach(Scale.all.filter(\.minor), id: \.self) { Text($0.name).tag(Optional($0)) }
         }.frame(width: 150).help("The notes that tuning lands on")
         Button(studio.selectedSung.isEmpty ? "Tune All" : "Tune Selected") { studio.tuneNotes() }.fixedSize().disabled(some.isEmpty).help("Move notes to the closest one in the scale")
-        Labelled("Steady", Binding(get: { steady }, set: { v in studio.tune("Steady", key: "steady") { n in for i in n.indices where studio.isTarget(n[i]) { n[i].steady = v < 0.01 ? 0 : v } } })).disabled(some.isEmpty).help("Take out vibrato and wavering within notes")
-        Button("Reset") { studio.edit("Reset Tuning") { $0.editTuning(clip.id, found: []) { $0 = [] } }; studio.selectedSung = [] }.disabled(audio.tuning.isEmpty).help("Back to the notes as they were sung")
+        if chords != true { Labelled("Steady", Binding(get: { steady }, set: { v in studio.tune("Steady", key: "steady") { n in for i in n.indices where studio.isTarget(n[i]) { n[i].steady = v < 0.01 ? 0 : v } } })).disabled(some.isEmpty).help("Take out vibrato and wavering within notes") }
+        Button("Reset") { studio.edit("Reset Tuning") { $0.editTuning(clip.id, found: []) { $0 = [] } }; studio.selectedSung = [] }.disabled(audio.tuning.isEmpty).help("Back to the notes as they were recorded")
     }
 }

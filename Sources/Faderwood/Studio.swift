@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Combine
 import FaderwoodAudio
 import FaderwoodCore
@@ -26,9 +27,9 @@ import SwiftUI
     }
 }
 
-enum BottomPanel: String, CaseIterable { case editor = "Editor", sound = "Sound", pads = "Pads", mixer = "Mixer", master = "Master"
-    var icon: String { switch self { case .editor: "pianokeys"; case .sound: "dial.medium"; case .pads: "square.grid.2x2.fill"; case .mixer: "slider.vertical.3"; case .master: "gauge.medium" } }
-    var key: String { switch self { case .editor: "P"; case .sound: "B"; case .pads: "G"; case .mixer: "X"; case .master: "L" } }
+enum BottomPanel: String, CaseIterable { case editor = "Editor", sound = "Sound", pads = "Pads", mixer = "Mixer", master = "Master", spatial = "Spatial"
+    var icon: String { switch self { case .editor: "pianokeys"; case .sound: "dial.medium"; case .pads: "square.grid.2x2.fill"; case .mixer: "slider.vertical.3"; case .master: "gauge.medium"; case .spatial: "move.3d" } }
+    var key: String { switch self { case .editor: "P"; case .sound: "B"; case .pads: "G"; case .mixer: "X"; case .master: "L"; case .spatial: "D" } }
 }
 
 struct Notice: Identifiable, Equatable { let id = UUID(); var text: String; var isError = false; var action: String?; var perform: (() -> Void)?
@@ -40,6 +41,8 @@ struct Preferences: Codable {
     var controls: [ControlID: ControlTarget] = [:]
     var knobsAreSetUp = false
     var lastProject: String?
+    var spatialSpeakers: Bool?           // optional: settings from before 0.7 don’t have it
+    var loopFolders: [String]?, loopTempos: [String: Double]?      // tempos the user corrected; 0 = none
     static var store = UserDefaults.standard
     static func load() -> Preferences { store.data(forKey: "preferences").flatMap { try? JSONDecoder().decode(Preferences.self, from: $0) } ?? Preferences() }
     func save() { Self.store.set(try? JSONEncoder().encode(self), forKey: "preferences") }
@@ -56,6 +59,12 @@ struct Preferences: Codable {
     @Published var automationShown: [UUID: AutomationTarget] = [:]
     @Published var panel: BottomPanel? = .editor { didSet { if panel != oldValue { if panel != .pads { cancelSampling() }; route() } } }
     @Published var showLibrary = true
+    @Published var showLoops = false              // instead of sounds, in the Library
+    @Published var previewing: LoopItem?
+    @Published var loopFolders: [LoopFolder] = []
+    var previewer: LoopPreview?, previewTurn = UUID(), heardLoops: [(String, AVAudioPCMBuffer, Bool)] = [], loopInfos: [URL: LoopInfo] = [:]
+    var placedLoops: [URL: String] = [:]          // recordings already copied into this project
+    let isLive: Bool
     @Published var snap = 240                     // ticks; 0 = off, -1 = bars
     @Published var isPlaying = false
     @Published var isRecording = false
@@ -89,8 +98,19 @@ struct Preferences: Codable {
     @Published var mastering: Task<Void, Never>?
     @Published var masteringProgress = 0.0
     private var heardLoudness = LoudnessMeter()
+    @Published var recordingMoves = false              // dragging a sound in the room writes its movement
+    var drawnMoves: [String: [AutomationPoint]] = [:]
+    @Published var showScore = false                   // a clip’s notes are shown as sheet music
+    @Published var scoreStep = 240                     // the shortest note a score writes
+    @Published var scoreLength = 960
+    @Published var showMovie = false { didSet { if showMovie != oldValue { movieWindowChanged() } } }
+    @Published var importingMovie = false
+    let moviePlayer = MoviePlayer(), movieFrames = MovieFrames()
+    var movieWindow: MovieWindow?
 
     @Published var selectedNotes: Set<UUID> = []
+    @Published var comping = true                      // a clip with takes shows them
+    @Published var timing = false                      // an audio clip’s timing is shown
     @Published var tuning = false                      // an audio clip’s notes are shown instead of its sound
     @Published var tuneScale: Scale?
     @Published var selectedSung: Set<Int> = []
@@ -113,6 +133,7 @@ struct Preferences: Codable {
     private var noTrack: Notice?
 
     init(root: URL = Studio.support, live start: Bool = true) {
+        isLive = start
         library = SoundLibrary(root: root.appendingPathComponent("Sounds"))
         engine = AudioEngine(library: library, cache: root == Studio.support ? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Faderwood/Stretched") : nil); midi = MidiInput(engine: engine); input = AudioInput(engine: engine)
         file = ProjectFile(root.appendingPathComponent("Untitled/Untitled.faderwood"))
@@ -129,6 +150,7 @@ struct Preferences: Codable {
         midi.onControl = { [weak self] c, v in self?.control(c, v) }
         midi.onSample = { [weak self] i, on, host in self?.sampled(pad: i, on, at: host) }
         midi.onProgram = { [weak self] n in self?.selectTrack(at: n) }
+        engine.listen(onSpeakers: preferences.spatialSpeakers ?? false)
         if start {
             engine.start(outputUID: preferences.outputUID); midi.start()
             if let e = engine.outputError { notice = Notice(text: e, isError: true) }
@@ -143,11 +165,11 @@ struct Preferences: Codable {
 
     /// Every change goes through here. Changes that share a key undo as one.
     func edit(_ name: String, key: String? = nil, _ body: (inout Project) -> Void) {
-        let before = project; var p = project; body(&p)
+        let before = project; var p = project; body(&p); p.playDrummers()
         guard p != before else { return }
         history.record(before, name: name, key: key); set(p)
     }
-    func endEdit() { history.endGroup(); stretchFrom = nil }
+    func endEdit() { history.endGroup(); stretchFrom = nil; drawnMoves = [:] }
     private var stretchFrom: Clip?                // as it was when the drag began, so rounding never adds up
     /// How long an audio clip lasts, as a multiple of its recording.
     func stretch(_ id: UUID, to s: Double) {
@@ -165,8 +187,10 @@ struct Preferences: Codable {
     }
     private func set(_ p: Project) {
         let moved = isPlaying && !isRecording && p.samples(live.tick) != project.samples(live.tick)
+        let faster = p.tempo(at: max(live.tick, 0)) != project.tempo(at: max(live.tick, 0)) || p.key != project.key
         project = p; isDirty = true; engineDirty = true
         if moved { flush(); engine.seek(live.tick) }     // a new tempo before the playhead: carry on from the same beat
+        if faster { startPreview() }
         let ids = Set(p.tracks.flatMap(\.clips).map(\.id))
         if !selectedClips.isSubset(of: ids) { selectedClips.formIntersection(ids) }
         if let o = openClip, !ids.contains(o) { openClip = nil }
@@ -177,7 +201,7 @@ struct Preferences: Codable {
     }
     func undo() { guard !isRecording, let p = history.undo(project) else { return }; set(p) }
     func redo() { guard !isRecording, let p = history.redo(project) else { return }; set(p) }
-    func flush() { engineDirty = false; engine.update(project); route() }
+    func flush() { engineDirty = false; engine.update(heardProject); route() }
 
     var track: Track? { selectedTrack.flatMap(project.channel) }
     /// Where new notes go: the selected track, or the first instrument when an audio track is selected.
@@ -197,14 +221,14 @@ struct Preferences: Codable {
     func play(countIn: Int = 0) {
         if engineDirty { flush() }
         engine.readLoudness(into: &heardLoudness); heardLoudness = LoudnessMeter(); loudness = heardLoudness
-        engine.prefetch(); engine.play(from: live.tick, countInBars: countIn); isPlaying = true
+        engine.prefetch(); engine.play(from: live.tick, countInBars: countIn); isPlaying = true; startPreview()
     }
     func stop() {
         if isRecording { stopRecording(); return }
         if !isPlaying { seek(project.cycle.on ? project.cycle.start : 0); return }     // stopping twice returns to the start
-        engine.stop(); isPlaying = false
+        engine.stop(); isPlaying = false; stopPreview()
     }
-    func seek(_ tick: Int) { guard !isRecording else { return }; live.tick = max(0, tick); engine.seek(live.tick); live.frame.send(); if isPlaying { engine.prefetch() } }
+    func seek(_ tick: Int) { guard !isRecording else { return }; live.tick = max(0, tick); engine.seek(live.tick); live.frame.send(); if isPlaying { engine.prefetch(); startPreview() } }
 
     private func frame() {
         frames += 1
@@ -214,13 +238,14 @@ struct Preferences: Codable {
             let t = project.ticks(engine.position)
             if t != live.tick { live.tick = t; follow() }
             if frames % 10 == 0 { engine.prefetch() }
-            if !isRecording, !project.cycle.on, t > project.contentEnd + project.bar(at: project.contentEnd).length * 2, project.contentEnd > 0 { stop() }
+            if !isRecording, !project.cycle.on, t > project.songEnd + project.bar(at: project.songEnd).length * 2, project.songEnd > 0 { stop() }
         }
+        followMovie()
         for t in project.channels {
             let (l, r) = engine.peak(t.id), old = live.peaks[t.id] ?? (0, 0)
             live.peaks[t.id] = (max(l, old.0 * 0.86), max(r, old.1 * 0.86))       // falls about 40 dB a second
         }
-        if isPlaying { engine.readLoudness(into: &heardLoudness); if panel == .master, frames % 5 == 0 { loudness = heardLoudness } }
+        if isPlaying { engine.readLoudness(into: &heardLoudness); if panel == .master || panel == .spatial, frames % 5 == 0 { loudness = heardLoudness } }
         if sampling != .off, frames % 30 == 0 { refreshSampling() }
         if input.isOpen { live.input = max(input.peak, live.input * 0.86) }
         if frames % 15 == 0 { live.load = engine.load; engine.checkDelays() }
@@ -253,8 +278,8 @@ struct Preferences: Codable {
     }
     func value(_ t: ControlTarget) -> Double? {
         switch t {
-        case .selected(let a): return track?.value(a)
-        case .track(let id, let a): return project.channel(id)?.value(a)
+        case .selected(let a): return track.map { $0.value(meant($0.id, a)) }
+        case .track(let id, let a): return project.channel(id)?.value(meant(id, a))
         case .macro(let n): guard let i = playedTrack?.instrument, i.macros.indices.contains(n) else { return nil }; return i.params[i.macros[n]].normalized(i.values[i.macros[n]])
         case .instrument(let id, let n): guard let i = project.tracks.lazy.compactMap(\.instrument).first(where: { $0.id == id }), i.params.indices.contains(n) else { return nil }; return i.params[n].normalized(i.values[n])
         case .effect(let id, let n): guard let e = project.channels.lazy.flatMap(\.effects).first(where: { $0.id == id }), e.values.indices.contains(n) else { return nil }; return e.kind.params[n].normalized(e.values[n])
@@ -270,6 +295,7 @@ struct Preferences: Codable {
         }
     }
     private func move(_ id: UUID, _ a: AutomationTarget, _ v: Double, key: String) {
+        let a = meant(id, a); if AutomationTarget.room.contains(a), !isRecording { place(id, [a: v]); return }
         edit(a.title, key: key) { $0.withChannel(id) { $0.set(a, v) } }
         if isRecording, live.tick >= 0 { recordedAutomation["\(id)\(a.rawValue)", default: (id, a, [])].2.append(AutomationPoint(tick: live.tick, value: v)) }
     }
@@ -337,7 +363,7 @@ struct Preferences: Codable {
         if let c = project.clip(clip) { editorSpan.pointsPerTick = min(max(900 / CGFloat(max(c.loopLength ?? c.length, 960)), 0.01), 0.4); editorSpan.scroll = max(0, CGFloat(c.start) * editorSpan.pointsPerTick - 12) }
     }
     func quantize() {
-        guard let id = openClip else { return }
+        guard let id = openClip, project.clip(id)?.drummer == nil else { return }
         let only = selectedNotes, g = grid, s = strength, w = noteSwing
         let p = project; edit("Quantize") { $0.withClip(id) { c in let base = c.start; c.editNotes { n in for i in n.indices where only.isEmpty || only.contains(n[i].id) { n[i].start = p.quantized(n[i].start + base, grid: g, strength: s, swing: w) - base } } } }
     }
@@ -363,6 +389,10 @@ struct Preferences: Codable {
     }
 
     func importAudio(_ urls: [URL], track id: UUID? = nil, at tick: Int? = nil) {
+        if let m = urls.first(where: Self.isMovie) { importMovie(m, at: tick ?? 0) }
+        importSound(urls.filter { !Self.isMovie($0) }, track: id, at: tick)
+    }
+    func importSound(_ urls: [URL], track id: UUID? = nil, at tick: Int? = nil) {
         let start = tick ?? live.tick, folder = file
         Task {
             var at = start, target = id.flatMap { i in project.channel(i)?.kind == .audio ? i : nil }
@@ -399,6 +429,7 @@ struct Preferences: Codable {
     // MARK: Devices
 
     func outputChanged() {
+        stopPreview()
         guard isPlaying else { return }
         let recording = isRecording; if recording { stopRecording() } else { engine.stop(); isPlaying = false }
         notice = Notice(text: recording ? "The sound output changed, so recording stopped. Everything recorded up to then is kept." : "The sound output changed. Press Play to carry on from here.")
@@ -441,14 +472,14 @@ struct Preferences: Codable {
         return p
     }
     private func adopt(_ f: ProjectFile, _ p: Project, untitled: Bool, dirty: Bool) {
-        if isPlaying { stop() }; cancelSampling(); mastering?.cancel(); selectedPad = 0; heardLoudness = LoudnessMeter(); loudness = heardLoudness
+        if isPlaying { stop() }; stopPreview(); placedLoops = [:]; cancelSampling(); mastering?.cancel(); selectedPad = 0; heardLoudness = LoudnessMeter(); loudness = heardLoudness
         engine.open(audioFolder: f.audio); file = f; isUntitled = untitled; waveforms = [:]; drawing = []
-        history = History(); project = p; isDirty = dirty; openClip = nil; selectedClips = []; automationShown = [:]
+        history = History(); project = p; isDirty = dirty; showMovie = p.movie != nil; movieWindowChanged(); openClip = nil; selectedClips = []; automationShown = [:]
         selectedTrack = p.tracks.first { $0.kind == .instrument }?.id ?? p.tracks.first?.id
         live.tick = 0; engine.seek(0); timeline.scroll = 0; flush()
         if !untitled { preferences.lastProject = f.url.path; NSDocumentController.shared.noteNewRecentDocumentURL(f.url) } else { preferences.lastProject = nil }
         if !engine.missingFiles.isEmpty { notice = Notice(text: "Some audio files are missing: \(engine.missingFiles.sorted().joined(separator: ", ")). Those clips stay silent until you locate them.", isError: true) }
-        recoverTakes()
+        recoverTakes(); if !dirty { clearOldMovies() }
     }
     func newProject() {
         guard confirmLeaving() else { return }
@@ -540,7 +571,7 @@ struct Preferences: Codable {
                 if stems { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
                 var loud = LoudnessMeter()
                 for (k, j) in jobs.enumerated() { loud = try await engine.export(p, from: from, to: to, format: format, url: j.1, only: j.0) { f in Task { @MainActor in if self.exportProgress != nil { self.exportProgress = (Double(k) + f) / Double(jobs.count) } } } }
-                notice = Notice(text: "Exported “\(url.lastPathComponent)”." + (stems || loud.integrated == nil ? "" : " It measures \(lufsText(loud.integrated)) LUFS, with peaks at \(String(format: "%.1f", loud.truePeak ?? 0)) dB."), action: "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                notice = Notice(text: "Exported “\(url.lastPathComponent)”." + (stems || loud.integrated == nil ? "" : " It measures \(lufsText(loud.integrated)) LUFS, with peaks at \(String(format: "%.1f", loud.truePeak ?? 0)) dB." + (format == .master && ((loud.integrated ?? -99) > Self.spatialTarget + 0.05 || (loud.truePeak ?? -99) > Self.spatialCeiling + 0.05) ? " Apple Music asks for −18 LUFS or lower and peaks no higher than −1 dB. Match −18 LUFS in the Spatial panel does that." : "")), action: "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             } catch { notice = Notice(text: "Export failed. \(error.localizedDescription)", isError: true) }
             exportProgress = nil; showExport = false
         }

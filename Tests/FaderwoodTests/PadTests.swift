@@ -110,6 +110,8 @@ import XCTest
         rig.engine.stop(); XCTAssertEqual(at(rig.render(48_000).l).count, 2, "still held after the song stops"); pad(m, 1, false); XCTAssertEqual(rig.render(48_000).l.peak, 0)
         let (r2, q, m2, _) = clicks { $0.tempoChanges = [TempoChange(tick: 1_920, bpm: 90)] }; m2.repeatPads(.eighth); r2.engine.play(from: 0); pad(m2, 1, true)
         XCTAssertEqual(at(r2.render(150_000).l), (0..<40).map { Int(q.samples($0 * 480)) }.filter { $0 < 150_000 }, "and across a tempo change")
+        let (r3, g, m3, _) = clicks { $0.tempoChanges = [TempoChange(tick: 960, bpm: 200, length: 3_840)] }; m3.repeatPads(.eighthT); r3.engine.play(from: 0); pad(m3, 1, true)
+        let heard = at(r3.render(150_000).l), lines = (0..<60).map { Int(g.samples($0 * 320)) }.filter { $0 < 150_000 }; XCTAssertEqual(heard.count, lines.count, "and while it speeds up"); for (x, y) in zip(heard, lines) { XCTAssertEqual(x, y, accuracy: 5) }
     }
     func testRepeatWaitsWithTheRestOfTheSong() {
         // The maximizer on another track makes the song arrive 248 samples later; the repeats must keep to what is heard.

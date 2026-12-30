@@ -8,7 +8,7 @@ extension Studio {
     /// Records every armed track. With nothing armed, the selected track is used.
     func startRecording() async {
         guard !isRecording, mastering == nil else { return }
-        cancelSampling()
+        cancelSampling(); stopPreview()
         var tracks = project.tracks.filter(\.armed)
         if tracks.isEmpty, let t = track, t.kind == .audio || t.playsNotes { tracks = [t] }
         guard !tracks.isEmpty else { notice = Notice(text: "Add a track to record on first."); return }
@@ -43,7 +43,7 @@ extension Studio {
         let hasAudio = takeTracks.contains { project.channel($0)?.kind == .audio }
         var take: AudioInput.Take?
         if hasAudio { do { take = try input.endTake() } catch { notice = Notice(text: "The recording stopped early: \(error.localizedDescription) What was captured is kept in the project folder.", isError: true) } }
-        engine.stop(); isPlaying = false; isRecording = false; recordClock = nil
+        engine.stop(); isPlaying = false; isRecording = false; recordClock = nil; flush()      // the track is heard again
 
         edit("Recording") { p in
             for id in takeTracks {
@@ -66,7 +66,7 @@ extension Studio {
         guard let first = notes.map(\.start).min(), let last = notes.map({ $0.start + $0.length }).max() else { return }
         let from = p.bar(at: first), to = p.bar(at: last), end = last > to.start || to.start <= from.start ? to.end : to.start
         p.withChannel(id) { t in
-            if let i = t.clips.firstIndex(where: { $0.loopLength == nil && !$0.isPattern && !$0.isAudio && $0.start <= first && $0.end > notes.map(\.start).max()! }) {
+            if let i = t.clips.firstIndex(where: { $0.loopLength == nil && $0.drummer == nil && !$0.isPattern && !$0.isAudio && $0.start <= first && $0.end > notes.map(\.start).max()! }) {
                 let s = t.clips[i].start
                 t.clips[i].editNotes { $0 += notes.map { var n = $0; n.start -= s; return n } }
             } else {
@@ -86,16 +86,11 @@ extension Studio {
                 try? FileManager.default.removeItem(at: take.file)
                 let pieces = clock.pieces(from: max(began, 0), to: min(began + Int64(frames), until)).filter { $0.length > 4_800 }
                 guard !pieces.isEmpty else { notice = Notice(text: "Nothing was recorded: recording stopped during the count-in."); return }
-                edit("Recording") { p in
-                    for id in tracks {
-                        guard let base = p.channel(id)?.name else { continue }
-                        for piece in pieces {
-                            let c = Clip(name: name.replacingOccurrences(of: ".wav", with: ""), start: p.ticks(piece.position), length: max(p.ticks(piece.position + piece.length) - p.ticks(piece.position), 1), content: .audio(AudioContent(file: name, offset: Int(piece.elapsed - began))))
-                            // The newest pass lands on the armed track; earlier passes go to muted tracks below it.
-                            if piece.pass == pieces.last!.pass || clock.cycleEnd == nil { p.withChannel(id) { $0.clips.append(c) } }
-                            else { let t = p.addTrack(.audio, name: "\(base) pass \(piece.pass + 1)", after: id); p.withChannel(t) { $0.muted = true; $0.clips = [c] } }
-                        }
-                    }
+                let all = pieces.map { Recorded(file: name, skip: Int($0.elapsed - began), length: Int($0.length), position: $0.position) }; var made: [UUID] = []
+                edit("Recording") { p in made = tracks.compactMap { p.addRecording(all, to: $0, name: name.replacingOccurrences(of: ".wav", with: "")) { [engine] in engine.source($0)?.frames } } }
+                if let c = made.first.flatMap(project.clip) {
+                    let inView = openClip != nil && panel == .editor; if inView { show(.takes); open(c.id) }; selectedClips = Set(made)
+                    if case .audio(let a) = c.content, a.takes.count > 1, !inView { notice = Notice(text: "“\(c.name)” has \(a.takes.count) takes. Choose the best parts of each.", action: "Show Takes") { [weak self] in self?.show(.takes); self?.open(c.id) } }
                 }
                 if take.dropped > 0 { notice = Notice(text: "The Mac was too busy to capture \(take.dropped) samples of that take.", isError: true) }
             } catch { notice = Notice(text: "The take couldn’t be processed. The original is kept in the project’s Audio folder. \(error.localizedDescription)", isError: true) }

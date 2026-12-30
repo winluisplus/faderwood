@@ -1,9 +1,31 @@
 import Foundation
 
-/// From `tick` on, the song runs at `bpm`, until the next change.
+/// From `tick` on, the song runs at `bpm`, until the next change. With a length it gets there gradually: the tempo
+/// moves evenly, beat by beat, from what it was to `bpm`. A change that begins before then cuts it short.
 public struct TempoChange: Codable, Equatable, Sendable {
-    public var tick: Int, bpm: Double
-    public init(tick: Int, bpm: Double) { self.tick = tick; self.bpm = bpm }
+    public var tick: Int, bpm: Double, length = 0
+    public init(tick: Int, bpm: Double, length: Int = 0) { self.tick = tick; self.bpm = bpm; self.length = length }
+    private enum CodingKeys: String, CodingKey { case tick, bpm, length }
+    public init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); self.init(tick: try c.decode(Int.self, forKey: .tick), bpm: try c.decode(Double.self, forKey: .bpm), length: try c.decodeIfPresent(Int.self, forKey: .length) ?? 0) }
+    public func encode(to e: Encoder) throws { var c = e.container(keyedBy: CodingKeys.self); try c.encode(tick, forKey: .tick); try c.encode(bpm, forKey: .bpm); if length > 0 { try c.encode(length, forKey: .length) } }
+}
+/// The tempo between one change and the next: from `a` to `b` over `length` ticks, then `b`. Everything counts from its start.
+struct TempoCurve {
+    static let minute = sampleRate * 60 / Double(ticksPerQuarter)      // samples in a tick at 1 BPM
+    var a: Double, b: Double, length: Double
+    var isGliding: Bool { length > 0 && a != b }
+    func bpm(_ tick: Double) -> Double { isGliding && tick < length ? a + (b - a) * max(tick, 0) / length : b }
+    func samples(_ tick: Double) -> Double {
+        guard isGliding else { return tick * Self.minute / b }
+        guard tick > 0 else { return tick * Self.minute / a }
+        return Self.minute * length / (b - a) * log1p(min(tick, length) * (b - a) / (length * a)) + max(tick - length, 0) * Self.minute / b
+    }
+    func ticks(_ samples: Double) -> Double {
+        guard isGliding else { return samples * b / Self.minute }
+        guard samples > 0 else { return samples * a / Self.minute }
+        let whole = self.samples(length)
+        return samples >= whole ? length + (samples - whole) * b / Self.minute : length * a / (b - a) * expm1(samples * (b - a) / (Self.minute * length))
+    }
 }
 /// From `tick` on, bars have this length. Always on a bar line.
 public struct SignatureChange: Codable, Equatable, Sendable {
@@ -28,22 +50,44 @@ public struct TempoSection: Equatable, Sendable {
 // MARK: Time
 
 extension Project {
-    static func samplesPerTick(_ bpm: Double) -> Double { sampleRate * 60 / bpm / Double(ticksPerQuarter) }
-
-    public func exactSamples(_ tick: Double) -> Double {
-        var at = 0.0, from = 0.0, per = Self.samplesPerTick(tempo)
-        for c in tempoChanges { let t = Double(c.tick); if t >= tick { break }; at += (t - from) * per; from = t; per = Self.samplesPerTick(c.bpm) }
-        return at + (tick - from) * per
+    /// Goes through the tempo curves in order until `stop` says that the next one, beginning at a tick and a sample, is too late.
+    private func curve(_ stop: (Double, Double) -> Bool) -> (from: Double, at: Double, curve: TempoCurve) {
+        var from = 0.0, at = 0.0, k = TempoCurve(a: tempo, b: tempo, length: 0)
+        for c in tempoChanges {
+            let t = Double(c.tick), next = at + k.samples(t - from); if stop(t, next) { break }
+            k = TempoCurve(a: k.bpm(t - from), b: c.bpm, length: Double(c.length)); from = t; at = next
+        }
+        return (from, at, k)
     }
-    public func exactTicks(_ samples: Double) -> Double {
-        var at = 0.0, from = 0.0, per = Self.samplesPerTick(tempo)
-        for c in tempoChanges { let t = Double(c.tick), next = at + (t - from) * per; if next >= samples { break }; at = next; from = t; per = Self.samplesPerTick(c.bpm) }
-        return from + (samples - at) / per
-    }
+    public func exactSamples(_ tick: Double) -> Double { let c = curve { t, _ in t >= tick }; return c.at + c.curve.samples(tick - c.from) }
+    public func exactTicks(_ samples: Double) -> Double { let c = curve { _, s in s >= samples }; return c.from + c.curve.ticks(samples - c.at) }
     public func samples(_ tick: Int) -> Int64 { Int64(exactSamples(Double(tick)).rounded()) }
     public func ticks(_ samples: Int64) -> Int { Int(exactTicks(Double(samples)).rounded()) }
-    public func tempo(at tick: Int) -> Double { tempoChanges.last { $0.tick <= tick }?.bpm ?? tempo }
-    public func samplesPerTick(at tick: Int) -> Double { Self.samplesPerTick(tempo(at: tick)) }
+    /// The tempo at one moment, also halfway through a gradual change.
+    public func tempo(at tick: Int) -> Double { let c = curve { t, _ in t > Double(tick) }; return c.curve.bpm(Double(tick) - c.from) }
+    public func samplesPerTick(at tick: Int) -> Double { TempoCurve.minute / tempo(at: tick) }
+    /// Whether the tempo is on its way from one value to another.
+    public func isGliding(at tick: Int) -> Bool { let c = curve { t, _ in t > Double(tick) }; return c.curve.isGliding && Double(tick) - c.from < c.curve.length }
+    /// The tempo a change leads to, or simply the tempo where nothing changes.
+    public func tempoSet(at tick: Int) -> Double { tempoChanges.first { $0.tick == tick }?.bpm ?? tempo(at: tick) }
+    /// Where each gradual change really begins and ends.
+    public var glides: [Range<Int>] {
+        tempoChanges.indices.compactMap { i in let c = tempoChanges[i], end = min(c.tick + c.length, i + 1 < tempoChanges.count ? tempoChanges[i + 1].tick : .max); return isGliding(at: c.tick) ? c.tick..<end : nil }
+    }
+    /// Constant speeds that stand in for the tempo when recordings are stretched along with it: samples in a tick, from each tick on.
+    /// Every one means processing a recording again, so gradual changes get as few as keep it within 8 ms of the beat.
+    var tempoSteps: [(tick: Int, per: Double)] {
+        var out = [(tick: Int.min, per: TempoCurve.minute / tempo)]; let glides = glides
+        for c in tempoChanges {
+            guard let g = glides.first(where: { $0.lowerBound == c.tick }) else { out.append((c.tick, samplesPerTick(at: c.tick))); continue }
+            let a = exactSamples(Double(g.lowerBound)), seconds = (exactSamples(Double(g.upperBound)) - a) / sampleRate, ratio = abs(log(tempo(at: g.upperBound - 1) / tempo(at: g.lowerBound)))
+            let n = min(max(Int((seconds * ratio / (8 * 0.008)).squareRoot().rounded(.up)), 1), 48, g.count)
+            let cuts = (0...n).map { g.lowerBound + g.count * $0 / n }
+            for (x, y) in zip(cuts, cuts.dropFirst()) { out.append((x, (exactSamples(Double(y)) - exactSamples(Double(x))) / Double(y - x))) }
+            if !tempoChanges.contains(where: { $0.tick == g.upperBound }) { out.append((g.upperBound, samplesPerTick(at: g.upperBound))) }
+        }
+        return out
+    }
 
     // MARK: Bars
 
@@ -88,11 +132,27 @@ extension Project {
         if b.end - tick < abs(line - tick) { line = b.end }
         return tick + Int((Double(line - tick) * strength).rounded())
     }
+    /// Gradual changes become steps short enough to stay within a tenth of a millisecond, and on every beat exactly.
     public var tempoSections: [TempoSection] {
-        Set([0] + tempoChanges.map(\.tick) + signatureChanges.map(\.tick)).sorted().map { t in
-            let b = bar(at: t), per = samplesPerTick(at: t)
+        var cuts = Set([0] + tempoChanges.map(\.tick) + signatureChanges.map(\.tick)), gliding: Set<Int> = []
+        for g in glides {
+            // A straight line strays most where the song is slowest: by its length squared, times how fast ticks grow there, over 8.
+            let a = tempo(at: g.lowerBound), z = tempo(at: g.upperBound - 1), low = min(a, z), growth = TempoCurve.minute * abs(z - a) / Double(g.count) / (low * low)
+            let want = (8 * 4.8 / max(growth, 1e-9)).squareRoot(), step = [480, 240, 120, 60, 30, 15].first { Double($0) <= want } ?? 5
+            var b = bar(at: g.lowerBound); cuts.insert(g.upperBound); var here: Set<Int> = [g.lowerBound]
+            while b.start < g.upperBound { for t in stride(from: b.start, to: min(b.end, g.upperBound), by: step) where t > g.lowerBound { here.insert(t) }; b = bar(at: b.end) }
+            here.formUnion(signatureChanges.map(\.tick).filter(g.contains)); cuts.formUnion(here); gliding.formUnion(here)
+        }
+        let all = cuts.sorted()
+        return all.enumerated().map { i, t in
+            let b = bar(at: t), per = gliding.contains(t) ? (exactSamples(Double(all[i + 1])) - exactSamples(Double(t))) / Double(all[i + 1] - t) : samplesPerTick(at: t)
             return TempoSection(from: samples(t), anchor: exactSamples(Double(t)) - Double(t - b.start) * per, quarters: Double(b.start) / Double(ticksPerQuarter), beat: Double(b.beat) * per, quarter: Double(ticksPerQuarter) * per, beatsPerBar: b.beatsPerBar, beatUnit: b.beatUnit)
         }
+    }
+    /// How long a count-in to this place takes. It runs at the speed the engine begins with there.
+    public func countIn(to tick: Int, bars: Int) -> Int64 {
+        let at = samples(tick), s = tempoSections.last { $0.from <= at }!
+        return Int64((Double(bars * bar(at: tick).length) * s.quarter / Double(ticksPerQuarter)).rounded())
     }
 
     // MARK: Changing it
@@ -112,7 +172,7 @@ extension Project {
         func limited(_ v: Double) -> Double { v.isFinite ? min(max(v, Self.tempoRange.lowerBound), Self.tempoRange.upperBound) : 120 }
         tempo = limited(tempo)
         var tempos: [Int: TempoChange] = [:], signatures: [Int: SignatureChange] = [:]
-        for var c in tempoChanges where c.tick > 0 { c.bpm = limited(c.bpm); tempos[c.tick] = c }
+        for var c in tempoChanges where c.tick > 0 { c.bpm = limited(c.bpm); c.length = min(max(c.length, 0), 1 << 26); tempos[c.tick] = c }
         for c in signatureChanges where c.tick > 0 && (1...32).contains(c.beatsPerBar) && [1, 2, 4, 8, 16].contains(c.beatUnit) { signatures[c.tick] = c }
         tempoChanges = tempos.values.sorted { $0.tick < $1.tick }
         // Bars before it may have a new length: keep each change on the nearest bar line.
@@ -130,12 +190,12 @@ extension Project {
             if let i = p.signatureChanges.lastIndex(where: { $0.tick <= tick }) { p.signatureChanges[i].beatsPerBar = beats; p.signatureChanges[i].beatUnit = unit } else { p.beatsPerBar = beats; p.beatUnit = unit }
         }
     }
-    /// Makes this tempo and signature start at `tick`. Whatever already applies there adds no change. Signatures only start on bar lines.
-    public mutating func placeChange(at tick: Int, bpm: Double, beats: Int, unit: Int) {
+    /// Makes this tempo and signature start at `tick`, the tempo gradually when `over` some ticks. Whatever already applies there adds no change. Signatures only start on bar lines.
+    public mutating func placeChange(at tick: Int, bpm: Double, over length: Int = 0, beats: Int, unit: Int) {
         changeTime { p in
             let b = p.bar(at: tick)
             if tick <= 0 { p.tempo = bpm; p.beatsPerBar = beats; p.beatUnit = unit; return }
-            if let i = p.tempoChanges.firstIndex(where: { $0.tick == tick }) { p.tempoChanges[i].bpm = bpm } else if p.tempo(at: tick) != bpm { p.tempoChanges.append(TempoChange(tick: tick, bpm: bpm)) }
+            if let i = p.tempoChanges.firstIndex(where: { $0.tick == tick }) { p.tempoChanges[i].bpm = bpm; p.tempoChanges[i].length = length } else if p.tempo(at: tick) != bpm { p.tempoChanges.append(TempoChange(tick: tick, bpm: bpm, length: length)) }
             if let i = p.signatureChanges.firstIndex(where: { $0.tick == tick }) { p.signatureChanges[i].beatsPerBar = beats; p.signatureChanges[i].beatUnit = unit }
             else if tick == b.start, (b.beatsPerBar, b.beatUnit) != (beats, unit) { p.signatureChanges.append(SignatureChange(tick: tick, beatsPerBar: beats, beatUnit: unit)) }
         }
@@ -144,10 +204,10 @@ extension Project {
     /// Moves what changes at one place to another. A change already there gives way.
     public mutating func moveChanges(from tick: Int, to other: Int) {
         changeTime { p in
-            let bpm = p.tempoChanges.first { $0.tick == tick }?.bpm, signature = p.signatureChanges.first { $0.tick == tick }
+            let tempo = p.tempoChanges.first { $0.tick == tick }, signature = p.signatureChanges.first { $0.tick == tick }
             p.tempoChanges.removeAll { $0.tick == tick }; p.signatureChanges.removeAll { $0.tick == tick }
             let to = signature == nil ? max(other, 1) : max(p.snapped(other, to: -1), p.barStart(1))
-            if let bpm { p.tempoChanges.removeAll { $0.tick == to }; p.tempoChanges.append(TempoChange(tick: to, bpm: bpm)) }
+            if var c = tempo { p.tempoChanges.removeAll { $0.tick == to }; c.tick = to; p.tempoChanges.append(c) }
             if var s = signature { p.signatureChanges.removeAll { $0.tick == to }; s.tick = to; p.signatureChanges.append(s) }
         }
     }
@@ -177,7 +237,9 @@ public struct AudioPiece: Equatable, Sendable {
     public var seamIn: Int64 = 0, seamOut: Int64 = 0  // short fades that keep joins from clicking
     public var isRepeat = false                     // a loop starts over here
     /// The frame of the original recording heard at a timeline sample.
-    public func recorded(at sample: Double) -> Double { (sample - Double(start) + Double(offset)) / content.stretch }
+    public func recorded(at sample: Double) -> Double { content.unwarped((sample - Double(start) + Double(offset)) / content.stretch) }
+    /// The timeline sample at which a frame of it is heard, or would be if the piece went on that far.
+    public func sample(of frame: Double) -> Double { Double(start) - Double(offset) + content.warped(frame) * content.stretch }
 }
 
 extension Project {
@@ -230,7 +292,10 @@ extension Project {
         let t = time(c); return c.start + t.ticks(t.frames(c.length) * Double(n))
     }
 
-    public func audioPieces(_ c: Clip) -> [AudioPiece] {
+    /// What a clip plays: one stretch of a recording after another.
+    public func audioPieces(_ c: Clip) -> [AudioPiece] { stackPieces(c).flatMap(resolved) }
+    /// The same for a clip with takes, before the takes are told apart.
+    public func stackPieces(_ c: Clip) -> [AudioPiece] {
         guard case .audio(let a) = c.content, c.length > 0 else { return [] }
         let seam: Int64 = 96, base = exactSamples(Double(c.start)), first = Int64(base.rounded()), whole = samples(c.end) - first
         var out: [AudioPiece] = []
@@ -247,15 +312,15 @@ extension Project {
             }
             return out
         }
-        let per = samplesPerTick(at: c.start)
+        let per = samplesPerTick(at: c.start), steps = tempoSteps, soft: Int64 = 480
         for pass in c.passes {
             let from = max(pass, 0), to = min(pass + (c.loopLength ?? c.length), c.length); guard to > from else { continue }
-            let cuts = [from] + tempoChanges.map { $0.tick - c.start }.filter { $0 > from && $0 < to } + [to]
+            let cuts = [from] + steps.dropFirst().map { $0.tick - c.start }.filter { $0 > from && $0 < to } + [to]
             for (x, y) in zip(cuts, cuts.dropFirst()) {
-                let here = samplesPerTick(at: c.start + x); var b = a; b.stretch = min(max(a.stretch * here / per, 1 / 32), 32)
+                let here = steps.last { $0.tick <= c.start + x }!.per; var b = a; b.stretch = min(max(a.stretch * here / per, 1 / 32), 32)
                 let ends = (exactSamples(Double(c.start + x)) - base, exactSamples(Double(c.start + y)) - base)
                 // Where the tempo changes, one piece fades into the next.
-                add(ends.0, ends.1, b, Double(x - pass) * here, joins: (x > 0 ? seam : 0, y < c.length ? seam : 0), more: y < to ? seam : 0, isRepeat: x == from && x > 0)
+                add(ends.0, ends.1, b, Double(x - pass) * here, joins: (x > from ? soft : x > 0 ? seam : 0, y < to ? soft : y < c.length ? seam : 0), more: y < to ? soft : 0, isRepeat: x == from && x > 0)
             }
         }
         return out

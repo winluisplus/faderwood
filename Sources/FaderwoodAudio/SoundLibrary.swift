@@ -6,6 +6,8 @@ import FaderwoodDSP
 public struct RemoteInstrument: Identifiable, Hashable, Sendable {
     public var id: String { library.id + "/" + path }
     public let name, category: String, library: Library, path: String, layers: Int, megabytes: Int
+    /// Where it lives once it is downloaded.
+    public var folder: String { SoundLibrary.folderName(id) }
     public struct Library: Hashable, Sendable {
         public let id, title, licence, credit, repository, revision: String
         public var page: String { "https://github.com/" + repository }
@@ -18,9 +20,10 @@ public struct RemoteInstrument: Identifiable, Hashable, Sendable {
                               repository: "sfzinstruments/SalamanderGrandPiano", revision: "3382bf9496bba2486f5ab0de55a264d1dfc38404")
     static let virtuosity = Library(id: "virtuosity", title: "Virtuosity Drums", licence: "CC0 (public domain)", credit: "Versilian Studios and contributors",
                               repository: "sfzinstruments/virtuosity_drums", revision: "9f04cf9a734527edfbb0a4eee1f674e45bbf71bc")
-    public static let libraries = [salamander, vsco, virtuosity]
 
     public static let catalog: [RemoteInstrument] = RemoteCatalog.all
+    /// Every collection the catalog draws from, once.
+    public static let libraries: [Library] = { var seen: Set<String> = []; return catalog.map(\.library).filter { seen.insert($0.id).inserted } }()
 }
 
 public struct InstalledInstrument: Codable, Identifiable, Hashable, Sendable {

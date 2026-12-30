@@ -65,6 +65,18 @@ public struct Instrument: Codable, Equatable, Sendable {
         values = Self.params(kind).map { overrides[$0.name] ?? $0.initial }
         for key in overrides.keys { precondition(Self.params(kind).contains { $0.name == key }, "Unknown parameter \(key)") }
     }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id); kind = try c.decode(InstrumentKind.self, forKey: .kind); name = try c.decode(String.self, forKey: .name)
+        values = try c.decode([Double].self, forKey: .values); source = try c.decodeIfPresent(SampleSource.self, forKey: .source); audioUnit = try c.decodeIfPresent(AudioUnitRef.self, forKey: .audioUnit)
+        state = try c.decodeIfPresent(Data.self, forKey: .state); pads = try c.decodeIfPresent([Pad].self, forKey: .pads)
+        let all = Self.params(kind); if values.count < all.count { values += all[values.count...].map(\.initial) }     // saved before these controls existed
+    }
+    /// Uses something the released versions before 0.7.0 would play differently.
+    var isNewer: Bool {
+        if case .soundBank("system", _, _, let bank) = source { return bank != 0 }
+        return kind == .synth && zip(values, params).dropFirst(27).contains { $0 != $1.initial }
+    }
     public var params: [Param] { isSoundBank ? [] : Self.params(kind) }
     public var isSoundBank: Bool { if case .soundBank = source { return true } else { return false } }
     /// The four parameters the controller's second row of knobs moves.
@@ -88,7 +100,10 @@ public struct Instrument: Codable, Equatable, Sendable {
             Param("Filter attack", 0.001...4, 0.005, .seconds, log: true), Param("Filter decay", 0.01...8, 0.5, .seconds, log: true), Param("Filter sustain", 0...1, 0.3, .percent), Param("Filter release", 0.01...8, 0.3, .seconds, log: true),
             Param("LFO rate", 0.05...20, 5, .hertz, log: true), Param("Vibrato", 0...100, 0, .cents), Param("LFO to cutoff", 0...3, 0),
             Param("Glide", 0...1, 0, .seconds), Param("Voices", 0...1, 0, .choice(["Poly", "Mono"])), Param("Width", 0...1, 0.6, .percent), Param("Level", 0...1.5, 1, .percent),
-            Param("FM", 0...1.5, 0), Param("Vel. to filter", 0...1, 0.3, .percent)]
+            Param("FM", 0...1.5, 0), Param("Vel. to filter", 0...1, 0.3, .percent),
+            // Added later. Their first values change nothing, so older songs sound the same.
+            Param("Pulse width", 0.05...0.5, 0.5, .percent), Param("PWM", 0...1, 0, .percent), Param("Unison", 0...1, 0, .percent), Param("Low cut", 20...2000, 20, .hertz, log: true),
+            Param("Slope", 0...1, 0, .choice(["12 dB", "24 dB"])), Param("Drive", 0...1, 0, .percent), Param("Chorus", 0...1, 0, .percent), Param("Pitch env", -24...24, 0, .semitones), Param("Tremolo", 0...1, 0, .percent)]
         case .drums: return [
             Param("Tune", -12...12, 0, .semitones), Param("Kick decay", 0...1, 0.45, .percent), Param("Kick punch", 0...1, 0.5, .percent),
             Param("Snare tone", 0...1, 0.4, .percent), Param("Snare snap", 0...1, 0.5, .percent), Param("Hat decay", 0...1, 0.3, .percent),
@@ -178,21 +193,12 @@ public enum Presets {
         synth("Pads", "Air Strings", ["Detune": 20, "Osc 2 pitch": 12, "Osc 2 mix": 0.35, "Attack": 0.35, "Release": 1.1, "Sustain": 0.9, "Cutoff": 5200, "Filter env": 0.4, "Noise": 0.03, "Width": 1, "Vibrato": 4]),
         synth("Plucks", "Short Pluck", ["Cutoff": 700, "Resonance": 0.3, "Filter env": 4, "Filter decay": 0.22, "Filter sustain": 0, "Decay": 0.7, "Sustain": 0, "Release": 0.3, "Detune": 10]),
         synth("Plucks", "Mallet", ["Wave 1": 3, "Wave 2": 3, "FM": 0.2, "Osc 2 pitch": 24, "Osc 2 mix": 0, "Cutoff": 8000, "Filter env": 0, "Decay": 1, "Sustain": 0, "Release": 0.5, "Filter decay": 0.12, "Filter sustain": 0]),
-    ]
+    ] + SynthCatalog.all
     /// General MIDI sounds that every Mac already has. They are read in place, never copied or redistributed.
     public static let systemBankPath = "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls"
-    static let bankPrograms: [(String, [(String, Int)])] = [
-        ("Keys", [("Grand Piano", 0), ("Bright Piano", 1), ("Electric Piano", 4), ("Clavinet", 7), ("Vibraphone", 11), ("Church Organ", 19)]),
-        ("Guitar", [("Nylon Guitar", 24), ("Steel Guitar", 25), ("Clean Electric", 27), ("Overdriven Guitar", 29)]),
-        ("Bass", [("Upright Bass", 32), ("Finger Bass", 33), ("Slap Bass", 36)]),
-        ("Orchestra", [("Violin", 40), ("Cello", 42), ("Pizzicato", 45), ("Harp", 46), ("Strings", 48), ("Choir", 52), ("Trumpet", 56), ("French Horn", 60), ("Brass", 61), ("Alto Sax", 65), ("Clarinet", 71), ("Flute", 73)]),
-    ]
-    public static func bank(library: String, path: String, prefix: String = "") -> [Preset] {
-        bankPrograms.flatMap { c, list in list.map { name, program in
-            var i = Instrument(.sampler, name: prefix + name)
-            i.source = .soundBank(library: library, path: path, program: program, bank: 0)
-            return Preset(category: c, instrument: i)
-        } }
+    /// Everything the Mac's own bank holds: the best known sounds first, in the order they were always listed.
+    public static let system: [Preset] = SystemBank.all.map { s in
+        var i = Instrument(.sampler, name: s.name); i.source = .soundBank(library: "system", path: systemBankPath, program: s.program, bank: s.bank)
+        return Preset(category: s.category, instrument: i)
     }
-    public static let system = bank(library: "system", path: systemBankPath)
 }

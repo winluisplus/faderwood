@@ -11,7 +11,7 @@ typedef struct { float x[2][OV_PEAK_TAPS * 2]; int w; } OvTruePeak;
 float ov_true_peak(OvTruePeak *t, float left, float right);
 
 struct OvLoudness {
-    double z[2][4], energy; float peak; int n; OvTruePeak peaks;
+    double z[6][4], energy; float peak; int n; OvTruePeak peaks[3];
     OvLoudnessBlock ring[OV_LOUDNESS_RING]; _Atomic uint32_t head, tail;
 };
 void ov_loudness_clear(OvLoudness *m);

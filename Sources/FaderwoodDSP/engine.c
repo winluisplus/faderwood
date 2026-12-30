@@ -28,6 +28,7 @@ typedef struct {
     ActiveNote active[ACTIVE];
     float left, right, sends[2];
     int primed;
+    float spot[2][12], ring[2][6], low; int spotted;     // gains in every speaker, for the left and right half of a placed sound
 } SlotState;
 
 /// A pad under note repeat. `due` until its first hit, so that a tap between two lines still sounds on the next one.
@@ -58,6 +59,7 @@ struct OvEngine {
     float monitorBlock[2][OV_BLOCK];
 
     float buses[2][2][OV_BLOCK], direct[2][OV_BLOCK], master[2][OV_BLOCK];
+    float wide[OV_MAX_OUT][OV_BLOCK], around[6][OV_BLOCK], low[2][OV_BLOCK]; double lowState[2][2];   // spatial: the output, a 5.1 version to measure, and the bass channel
     Jump jumps[JUMPS]; uint32_t jumpCount;
     Command live[RING]; int liveCount;
     OvLoudness loudness;
@@ -286,8 +288,9 @@ static void gather(OvEngine *e, const OvTrack *t, EventList *out, int n, int con
 }
 
 static const OvTempo *tempo_at(const OvSnapshot *s, int64_t p) {
-    int i = s->tempoCount - 1; while (i > 0 && s->tempos[i].from > p) i--;
-    return &s->tempos[i];
+    int lo = 0, hi = s->tempoCount - 1;       // a gradual change can make hundreds
+    while (lo < hi) { int m = (lo + hi + 1) / 2; if (s->tempos[m].from > p) hi = m - 1; else lo = m; }
+    return &s->tempos[lo];
 }
 
 /// How many samples ago the last line of the repeat grid was heard at engine time `t`; under 1 means now. Sets the distance between lines.
@@ -452,10 +455,56 @@ static void metronome(OvEngine *e, const OvSnapshot *s, float *l, float *r, int 
     }
 }
 
-static void block(OvEngine *e, float *outL, float *outR, int n) {
+// MARK: spatial
+
+static void place(OvEngine *e, const OvSnapshot *s, const OvTrack *t, SlotState *st, float *L, float *R, int n) {
+    hold(t->placeLine, t->placeWait, L, R, n);
+    int64_t at = position_at(e, e->time + n - t->lag - t->placeWait);
+    float p[3]; for (int k = 0; k < 3; k++) p[k] = curve(&t->placeCurves[k], t->place[k], at);
+    int single = t->spread <= 0.001f, count = ov_spatial_channels(s->spatial);
+    if (single) for (int k = 0; k < n; k++) L[k] = (L[k] + R[k]) * 0.70710678f;
+    for (int h = 0; h < (single ? 1 : 2); h++) {
+        const float *x = h ? R : L; float spot[12], ring[6];
+        float where = p[0] + (single ? 0 : h ? t->spread : -t->spread);
+        if (s->spatial == OV_SPATIAL_OBJECTS) { int c = OV_BED + t->object + h; if (c < OV_MAX_OUT) for (int k = 0; k < n; k++) e->wide[c][k] += x[k]; }
+        else {
+            ov_spatial_gains(s->spatial, where, p[1], p[2], spot);
+            if (!st->spotted) memcpy(st->spot[h], spot, count * 4);
+            for (int c = 0; c < count; c++) {
+                float g = st->spot[h][c], d = (spot[c] - g) / n; if (g == 0 && spot[c] == 0) continue;
+                for (int k = 0; k < n; k++) e->wide[c][k] += x[k] * (g + d * (k + 1));
+                st->spot[h][c] = spot[c];
+            }
+        }
+        ov_spatial_gains(OV_SPATIAL_5_1, where, p[1], p[2], ring);
+        if (!st->spotted) memcpy(st->ring[h], ring, sizeof ring);
+        for (int c = 0; c < 6; c++) {
+            float g = st->ring[h][c], d = (ring[c] - g) / n; if (g == 0 && ring[c] == 0) continue;
+            for (int k = 0; k < n; k++) e->around[c][k] += x[k] * (g + d * (k + 1));
+            st->ring[h][c] = ring[c];
+        }
+    }
+    st->spotted = 1;
+}
+/// The bass channel holds nothing above 120 Hz: a fourth-order Butterworth filter.
+static void rumble(OvEngine *e, const OvSnapshot *s, int n) {
+    static const double Q[2] = { 0.54119610, 1.30656296 };
+    hold(s->lowLine, s->directWait, e->low[0], e->low[1], n);
+    double w = 2 * M_PI * 120 / OV_SAMPLE_RATE, c = cos(w);
+    for (int k = 0; k < n; k++) e->low[0][k] = (e->low[0][k] + e->low[1][k]) * 0.70710678f;
+    for (int q = 0; q < 2; q++) {
+        double a = sin(w) / (2 * Q[q]), i = 1 / (1 + a), b1 = (1 - c) * i, b0 = b1 / 2, a1 = -2 * c * i, a2 = (1 - a) * i, *z = e->lowState[q];
+        for (int k = 0; k < n; k++) { double x = e->low[0][k], y = b0 * x + z[0]; z[0] = b1 * x - a1 * y + z[1]; z[1] = b0 * x - a2 * y; e->low[0][k] = (float)y; }
+    }
+    for (int k = 0; k < n; k++) { e->wide[3][k] += e->low[0][k]; e->around[3][k] += e->low[0][k]; }
+}
+
+static void block(OvEngine *e, float *const *out, int channels, int from, int n) {
     const OvSnapshot *s = e->current;
-    memset(outL, 0, n * 4); memset(outR, 0, n * 4);
+    for (int c = 0; c < channels; c++) memset(out[c] + from, 0, n * 4);
     if (!s) return;
+    int spatial = s->spatial, used = spatial == OV_SPATIAL_OBJECTS ? OV_MAX_OUT : ov_spatial_channels(spatial); float *outL = spatial ? e->wide[0] : out[0] + from, *outR = spatial ? e->wide[1] : out[1] + from;
+    if (spatial) { memset(e->wide, 0, used * sizeof e->wide[0]); memset(e->around, 0, sizeof e->around); memset(e->low, 0, sizeof e->low); }
     memset(e->buses, 0, sizeof e->buses); memset(e->master, 0, sizeof e->master); memset(e->direct, 0, sizeof e->direct);
     int content = e->playing && e->position >= e->gate;
     OvContext ctx = { tempo_at(s, e->position < e->gate ? e->gate : e->position)->quarter, e->time, e->playing, e->position, NULL };
@@ -482,9 +531,11 @@ static void block(OvEngine *e, float *outL, float *outR, int n) {
             joined = 1;
             for (int k = 0; k < n; k++) { e->master[0][k] += e->direct[0][k]; e->master[1][k] += e->direct[1][k]; }
             memcpy(L, e->master[0], n * 4); memcpy(R, e->master[1], n * 4);
+            if (spatial) rumble(e, s, n);
         }
 
-        for (int f = 0; f < t->fxCount; f++)
+        // The master's effects are made for two channels, so a spatial mix goes without them.
+        if (!spatial || t->kind != OV_TRACK_MASTER) for (int f = 0; f < t->fxCount; f++)
             if (t->fx[f].node && !t->fx[f].bypass)
                 run(e, s, &t->fx[f], ctx, NULL, L, R, n);
 
@@ -495,8 +546,9 @@ static void block(OvEngine *e, float *outL, float *outR, int n) {
         float pan = ov_clamp(curve(&t->panCurve, t->pan, at), -1, 1);
         float angle = (pan + 1) * 0.78539816f;
         // Equal power, unity in the centre.
-        float gl = t->kind == OV_TRACK_MASTER ? g : g * cosf(angle) * 1.41421356f;
-        float gr = t->kind == OV_TRACK_MASTER ? g : g * sinf(angle) * 1.41421356f;
+        int room = spatial && t->placed && t->kind != OV_TRACK_MASTER, even = room || t->kind == OV_TRACK_MASTER;
+        float gl = even ? g : g * cosf(angle) * 1.41421356f;
+        float gr = even ? g : g * sinf(angle) * 1.41421356f;
         float gs[2] = { 0, 0 };
         if (t->kind <= OV_TRACK_AUDIO) for (int k = 0; k < 2; k++) gs[k] = send_gain(curve(&t->sendCurves[k], t->sends[k], at));
         if (!st->primed) { st->left = gl; st->right = gr; st->sends[0] = gs[0]; st->sends[1] = gs[1]; st->primed = 1; }
@@ -504,13 +556,24 @@ static void block(OvEngine *e, float *outL, float *outR, int n) {
         float peakL = 0, peakR = 0;
         float *toL = t->kind == OV_TRACK_MASTER ? outL : t->kind == OV_TRACK_BUS ? e->master[0] : e->direct[0];
         float *toR = t->kind == OV_TRACK_MASTER ? outR : t->kind == OV_TRACK_BUS ? e->master[1] : e->direct[1];
+        // Placed sounds are in the output already and go through the same fader as the rest.
+        if (spatial && t->kind == OV_TRACK_MASTER) for (int k = 0; k < n; k++) {
+            float x = st->left + dl * (k + 1);
+            for (int c = 0; c < used; c++) e->wide[c][k] *= x;
+            for (int c = 0; c < 6; c++) e->around[c][k] *= x;
+        }
         for (int k = 0; k < n; k++) {
             float a = L[k] * (st->left + dl * (k + 1)), b = R[k] * (st->right + dr * (k + 1));
             if (!isfinite(a) || !isfinite(b)) a = b = 0;
-            L[k] = a; R[k] = b; toL[k] += a; toR[k] += b;
+            L[k] = a; R[k] = b; if (!room) { toL[k] += a; toR[k] += b; }
             float x = fabsf(a), y = fabsf(b);
             if (x > peakL) peakL = x;
             if (y > peakR) peakR = y;
+        }
+        if (spatial && t->kind == OV_TRACK_MASTER) for (int c = 0; c < 6; c++) if (c != 3) for (int k = 0; k < n; k++) {
+            float x = fabsf(e->around[c][k] += c == 0 ? L[k] : c == 1 ? R[k] : 0);
+            if (c != 1 && c != 5 && x > peakL) peakL = x;
+            if (c != 0 && c != 4 && x > peakR) peakR = x;
         }
         st->left = gl; st->right = gr;
         for (int q = 0; q < 2; q++) {
@@ -522,16 +585,24 @@ static void block(OvEngine *e, float *outL, float *outR, int n) {
                 }
             st->sends[q] = gs[q];
         }
+        if (spatial && t->kind <= OV_TRACK_AUDIO) {
+            float g2 = send_gain(t->low), d = (g2 - st->low) / n;
+            if (g2 > 0 || st->low > 0) for (int k = 0; k < n; k++) { float x = st->low + d * (k + 1); e->low[0][k] += L[k] * x; e->low[1][k] += R[k] * x; }
+            st->low = g2;
+        }
+        if (room) place(e, s, t, st, L, R, n); else st->spotted = 0;
         raise_peak(&e->peaks[t->slot][0], peakL); raise_peak(&e->peaks[t->slot][1], peakR);
     }
-    if (e->playing) ov_loudness_process(&e->loudness, outL, outR, n); else if (e->loudness.n) ov_loudness_clear(&e->loudness);
+    if (e->playing) { if (spatial) ov_loudness_surround(&e->loudness, (const float *[]){ e->around[0], e->around[1], e->around[2], e->around[3], e->around[4], e->around[5] }, n); else ov_loudness_process(&e->loudness, outL, outR, n); } else if (e->loudness.n) ov_loudness_clear(&e->loudness);
     float clickL[OV_BLOCK] = { 0 }, clickR[OV_BLOCK] = { 0 };
     metronome(e, s, clickL, clickR, n); hold(s->clickLine, s->clickWait, clickL, clickR, n);
     for (int k = 0; k < n; k++) { outL[k] += clickL[k]; outR[k] += clickR[k]; }
+    if (spatial) for (int c = 0; c < channels && c < used; c++) memcpy(out[c] + from, e->wide[c], n * 4);
     e->releaseAll = 0; e->startFade = 0; e->liveCount = 0;
 }
 
-void ov_render(OvEngine *e, float *left, float *right, int32_t frames, uint64_t hostTime) {
+void ov_render(OvEngine *e, float *left, float *right, int32_t frames, uint64_t hostTime) { ov_render_many(e, (float *const[]){ left, right }, 2, frames, hostTime); }
+int32_t ov_render_many(OvEngine *e, float *const *out, int32_t channels, int32_t frames, uint64_t hostTime) {
     fenv_t saved; fegetenv(&saved);
 #ifdef __x86_64__
     fesetenv(FE_DFL_DISABLE_SSE_DENORMS_ENV);
@@ -560,7 +631,7 @@ void ov_render(OvEngine *e, float *left, float *right, int32_t frames, uint64_t 
                 if (s->cycleEnd - e->position < n) n = (int)(s->cycleEnd - e->position);
             }
         }
-        block(e, left + done, right + done, n);
+        block(e, out, channels, done, n);
         done += n; e->time += n;
         if (e->playing) {
             e->position += n; e->elapsed += n;
@@ -574,6 +645,7 @@ void ov_render(OvEngine *e, float *left, float *right, int32_t frames, uint64_t 
     double used = (double)(mach_absolute_time() - began) * tb.numer / tb.denom * 1e-9;
     raise_peak(&e->load, (float)(used * OV_SAMPLE_RATE / frames));
     fesetenv(&saved);
+    return e->current ? e->current->spatial : OV_SPATIAL_OFF;
 }
 
 void ov_reset(OvEngine *e) {
@@ -581,10 +653,11 @@ void ov_reset(OvEngine *e) {
     e->playing = e->stopping = e->liveCount = 0; e->clickLevel = 0; ov_loudness_clear(&e->loudness);
     memset(e->repeats, 0, sizeof e->repeats);
     memset(e->slots, 0, sizeof e->slots); e->jumpCount = 0; jumped(e);
-    if (e->current) { empty(e->current->directLine); empty(e->current->clickLine); }
+    memset(e->lowState, 0, sizeof e->lowState);
+    if (e->current) { empty(e->current->directLine); empty(e->current->clickLine); empty(e->current->lowLine); }
     if (e->current) for (int i = 0; i < e->current->trackCount; i++) {
         const OvTrack *t = &e->current->tracks[i];
-        empty(t->line);
+        empty(t->line); empty(t->placeLine);
         if (t->instrument.node) t->instrument.node->reset(t->instrument.node);
         for (int f = 0; f < t->fxCount; f++) if (t->fx[f].node) t->fx[f].node->reset(t->fx[f].node);
     }

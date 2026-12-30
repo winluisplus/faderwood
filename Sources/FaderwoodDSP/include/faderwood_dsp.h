@@ -11,7 +11,7 @@
 #define OV_BLOCK 128
 #define OV_MAX_SLOTS 128
 #define OV_MAX_FX 8
-#define OV_PARAMS 32
+#define OV_PARAMS 40
 #define OV_LIMITER_DELAY 64        // samples
 #define OV_MAXIMIZER_DELAY 248
 #define OV_MAX_DELAY 130000        // the most plug-in delay that can be made up for, about 2.7 seconds
@@ -19,6 +19,12 @@
 typedef struct OvEngine OvEngine;
 typedef struct OvNode OvNode;
 typedef struct OvDelay OvDelay;     // a stereo delay line
+typedef struct OvBinaural OvBinaural;
+
+/// How the engine gives its sound away. Objects: ten channels of a 7.1.2 bed, then every placed sound by itself.
+typedef enum { OV_SPATIAL_OFF = 0, OV_SPATIAL_5_1, OV_SPATIAL_7_1, OV_SPATIAL_7_1_4, OV_SPATIAL_OBJECTS } OvSpatialLayout;
+#define OV_BED 10
+#define OV_MAX_OUT 128
 
 typedef enum { OV_TRACK_INSTRUMENT = 0, OV_TRACK_AUDIO, OV_TRACK_BUS, OV_TRACK_MASTER } OvTrackKind;
 typedef enum {
@@ -73,6 +79,12 @@ typedef struct {
     /// Samples by which clips (on a bus: its output) wait for slower plug-ins elsewhere. Live input never waits.
     int32_t wait; OvDelay *line;
     int32_t lag;                    // how far behind the transport the sound at this fader is; automation follows it
+    /// In a spatial mix: whether the sound has a place in the room, or goes to the front left and right.
+    int32_t placed, object;         // object: its first channel after the bed, counted from 0
+    float place[3], spread;         // x, y, z; left and right are `spread` away from x, and 0 makes them one sound
+    OvCurve placeCurves[3];
+    OvDelay *placeLine; int32_t placeWait;
+    float low;                      // fader position of what the bass speaker gets
 } OvTrack;
 
 /// Tracks must be ordered: instruments and audio, then the two buses, then the master.
@@ -82,7 +94,8 @@ typedef struct {
     double cycleStartQuarter, cycleEndQuarter;
     const OvTempo *tempos; int32_t tempoCount;       // sorted, at least one
     int32_t metronome; float metronomeLevel;
-    int32_t directWait, clickWait; OvDelay *directLine, *clickLine;   // sound that passes the buses by, and the click
+    int32_t spatial;                // OvSpatialLayout
+    int32_t directWait, clickWait; OvDelay *directLine, *clickLine, *lowLine;   // sound that passes the buses by, and the click
     void *owner;
 } OvSnapshot;
 
@@ -131,11 +144,26 @@ typedef struct OvLoudness OvLoudness;
 OvLoudness *ov_loudness_create(void);
 void ov_loudness_destroy(OvLoudness *m);
 void ov_loudness_process(OvLoudness *m, const float *left, const float *right, int32_t frames);
+/// Six channels in the order L R C LFE Ls Rs. The bass channel doesn't count, and the surrounds count more.
+void ov_loudness_surround(OvLoudness *m, const float *const *in, int32_t frames);
 /// One consumer thread. At most 25 seconds are kept.
 int32_t ov_loudness_take(OvLoudness *m, OvLoudnessBlock *out, int32_t most);
 OvLoudness *ov_engine_loudness(OvEngine *e);
 
 void ov_render(OvEngine *e, float *left, float *right, int32_t frames, uint64_t hostTime);
+/// Fills as many channels as the mix has and silences the others. Returns the OvSpatialLayout that was heard.
+int32_t ov_render_many(OvEngine *e, float *const *out, int32_t channels, int32_t frames, uint64_t hostTime);
+
+int32_t ov_spatial_channels(int32_t layout);
+/// How loud a sound at a point of the room is in every speaker. x -1 left ... 1 right, y -1 back ... 1 front, z 0 ear height ... 1 ceiling.
+void ov_spatial_gains(int32_t layout, float x, float y, float z, float *gains);
+/// 7.1.4 for two ears, or for two speakers.
+OvBinaural *ov_binaural_create(void);
+void ov_binaural_destroy(OvBinaural *b);
+int32_t ov_binaural_delay(const OvBinaural *b);
+void ov_binaural_reset(OvBinaural *b);
+void ov_binaural_render(OvBinaural *b, const float *const *in, float *left, float *right, int32_t frames);
+void ov_spatial_fold(const float *const *in, float *left, float *right, int32_t frames);
 /// Only while the engine is not being rendered elsewhere.
 void ov_reset(OvEngine *e);
 
@@ -177,6 +205,13 @@ float ov_voice_middle(const float *pitch, int32_t from, int32_t to);
 void ov_voice_shifts(const float *pitch, int32_t count, const OvSungNote *notes, int32_t noteCount, float *shift);
 /// Writes the whole recording, interleaved, with its notes moved. The voice keeps its character: only the spacing of its vibrations changes.
 int ov_voice_retune(const OvSource *source, const float *pitch, int32_t count, const OvSungNote *notes, int32_t noteCount, float *out);
+
+// Chords: finding the notes that sound together, and moving single ones. Not for the audio thread.
+/// `key` is the nearest MIDI note as recorded, `pitch` the exact one, `shift` in semitones, `level` how strong it is.
+typedef struct { int64_t start, end; float pitch, shift; int32_t key; float level; } OvChordNote;
+int32_t ov_chord_notes(const OvSource *source, OvChordNote *out, int32_t most);
+/// Writes the whole recording, interleaved, with its notes moved. `notes` are all notes, also the ones that stay: they share their overtones.
+int ov_chord_retune(const OvSource *source, const OvChordNote *notes, int32_t count, float *out);
 void ov_prefetch(const OvSource *source, int64_t from, int64_t frames);
 
 #ifdef __OBJC__

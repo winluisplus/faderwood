@@ -78,7 +78,7 @@ final class ModelTests: XCTestCase {
         func text() throws -> String { try String(contentsOf: f.main) }
         let (p0, _, id) = project(Clip(name: "a", start: 0, length: 960, content: .audio(AudioContent(file: "f"))), .audio); var p = p0
         try f.save(p); XCTAssertTrue(try text().contains("\"formatVersion\":1"), "older versions can still open it")
-        var old = try text(); for k in ["\"cents\":0,", "\"followsTempo\":false,", ",\"stretch\":1,\"transpose\":0"] { XCTAssertTrue(old.contains(k), k); old = old.replacingOccurrences(of: k, with: "") }
+        var old = try text(); for k in ["\"cents\":0,", "\"followsTempo\":false,", "\"parts\":[],", ",\"stretch\":1,\"takes\":[],\"transpose\":0", ",\"warp\":[]"] { XCTAssertTrue(old.contains(k), k); old = old.replacingOccurrences(of: k, with: "") }
         try old.write(to: f.main, atomically: true, encoding: .utf8); XCTAssertEqual(try f.load().project, p)
         p.withClip(id) { var a = AudioContent(file: "f"); a.transpose = -5; a.cents = 20; $0.content = .audio(a) }; p.stretchClip(id, to: 1.25)
         try f.save(p); XCTAssertTrue(try text().contains("\"formatVersion\":2")); XCTAssertEqual(try f.load().project, p)

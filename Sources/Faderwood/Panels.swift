@@ -36,16 +36,16 @@ private struct Display: View {
     @State private var tempo = ""
     @State private var part = 0                   // where the playhead was when typing began
     @FocusState private var editing: Bool
-    private var here: Double { studio.project.tempo(at: live.tick) }
+    private var here: String { let p = studio.project; return p.isGliding(at: live.tick) ? "\(Int(p.tempo(at: live.tick).rounded()))" : tempoText(p.tempo(at: live.tick)) }
     var body: some View {
-        let bar = studio.project.bar(at: live.tick)
+        let bar = studio.project.bar(at: live.tick), gliding = studio.project.isGliding(at: live.tick)
         HStack(spacing: Theme.pad) {
             VStack(alignment: .leading, spacing: 0) { Text(studio.project.positionText(live.tick)).font(Theme.display).foregroundStyle((studio.isRecording ? Theme.record : Theme.text).ui); Text("Position").font(Theme.caption).foregroundStyle(Theme.faint.ui) }.frame(width: 104, alignment: .leading)
             VStack(alignment: .leading, spacing: 0) {
-                TextField("Tempo", text: $tempo).textFieldStyle(.plain).font(Theme.display).foregroundStyle(Theme.text.ui).focused($editing).disabled(studio.isRecording)
+                TextField("Tempo", text: $tempo).textFieldStyle(.plain).font(Theme.display).foregroundStyle(Theme.text.ui).focused($editing).disabled(studio.isRecording || gliding && !editing)
                     .onSubmit(commit).onChange(of: editing) { if $0 { part = live.tick } else { commit() } }.onAppear(perform: show).onChange(of: here) { _ in if !editing { show() } }
                 Text("Tempo").font(Theme.caption).foregroundStyle(Theme.faint.ui)
-            }.frame(width: 66).help("Beats per minute at the playhead. Type a value from 30 to 300.")
+            }.frame(width: 66).help(gliding ? "The tempo is changing here. Click the change under the ruler to edit it." : "Beats per minute at the playhead. Type a value from 30 to 300.")
             VStack(alignment: .leading, spacing: 0) {
                 Menu("\(bar.beatsPerBar)/\(bar.beatUnit)") { ForEach(signatures, id: \.self) { s in Button("\(s[0])/\(s[1])") { studio.edit("Time Signature") { $0.setSignature(s[0], s[1], at: live.tick) } } } }
                     .menuStyle(.borderlessButton).font(Theme.title).frame(height: 24).disabled(studio.isRecording)
@@ -56,7 +56,7 @@ private struct Display: View {
                 .popover(isPresented: $studio.addingChange, arrowEdge: .bottom) { ChangeEditor(existing: nil) { studio.addingChange = false }.environmentObject(studio) }
         }.padding(.horizontal, Theme.pad).padding(.vertical, 3).background(RoundedRectangle(cornerRadius: 6).fill(Theme.well.ui))
     }
-    private func show() { tempo = tempoText(here) }
+    private func show() { tempo = here }
     private func commit() { if let v = Double(tempo.replacingOccurrences(of: ",", with: ".")), abs(v - studio.project.tempo(at: part)) > 0.01, tempo != tempoText(studio.project.tempo(at: part)) { studio.edit("Tempo") { $0.setTempo(v, at: part) } }; show(); editing = false }
 }
 let signatures = [[2, 4], [3, 4], [4, 4], [5, 4], [6, 8], [7, 8], [12, 8]]
@@ -70,17 +70,30 @@ struct ChangeEditor: View {
     @State private var place = ""
     @State private var tempo = ""
     @State private var signature = [4, 4]
+    @State private var gradual = false
+    @State private var until = ""
+    @State private var shown = (text: "", tick: 0)      // an end between two beats shows rounded; it stays exact until it is typed over
     init(existing: Int?, close: @escaping () -> Void) { self.existing = existing; self.close = close }
     private var tick: Int? { existing == 0 ? 0 : studio.project.tick(position: place).flatMap { $0 > 0 ? $0 : nil } }
     private var bpm: Double? { Double(tempo.replacingOccurrences(of: ",", with: ".")).flatMap { Project.tempoRange.contains($0) ? $0 : nil } }
+    private var end: Int? { until == shown.text ? shown.tick : studio.project.tick(position: until) }
     private var onBar: Bool { tick.map { studio.project.bar(at: $0).start == $0 } ?? true }
     private var problem: String? {
         guard let t = tick else { return "Type a bar after the first, such as 5, or a bar and beat, such as 5.3." }
         guard let v = bpm else { return "The tempo can be from 30 to 300." }
+        if gradual, existing != 0 {
+            guard let e = end else { return "Type the bar where the new tempo is reached, such as 9." }
+            if e <= t { return "The new tempo has to be reached after bar \(place)." }
+        }
         let b = studio.project.bar(at: t)
         if !onBar { return existing == nil && v == studio.project.tempo(at: t) ? "Choose a different tempo. The time signature can only change at the start of a bar." : nil }
         if existing == nil, !studio.project.changeTicks.contains(t), v == studio.project.tempo(at: t), signature == [b.beatsPerBar, b.beatUnit] { return "Choose a tempo or time signature that differs from what plays there now." }
         return nil
+    }
+    private var hint: String {
+        guard gradual, existing != 0, let t = tick, let e = end else { return "Applies until the next change." }
+        if let n = studio.project.tempoChanges.first(where: { $0.tick > t && $0.tick < e && $0.tick != existing })?.tick { return "The change at bar \(studio.project.bar(at: n).index + 1) comes first and cuts this one short." }
+        return "Speeds up or slows down evenly, then stays there until the next change."
     }
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.pad) {
@@ -88,12 +101,18 @@ struct ChangeEditor: View {
             Grid(alignment: .leading, horizontalSpacing: Theme.pad, verticalSpacing: Theme.gap) {
                 if existing != 0 { GridRow { Text("From bar"); TextField("Bar", text: $place).labelsHidden().frame(width: 70) } }
                 GridRow { Text("Tempo"); TextField("Tempo", text: $tempo).labelsHidden().frame(width: 70) }
+                if existing != 0 {
+                    GridRow {
+                        Toggle("Gradual", isOn: $gradual).toggleStyle(.checkbox).help("Speed up or slow down bit by bit instead of at once")
+                        HStack(spacing: Theme.gap) { Text("until bar"); TextField("Until bar", text: $until).labelsHidden().frame(width: 54) }.opacity(gradual ? 1 : 0.4).disabled(!gradual)
+                    }
+                }
                 GridRow {
                     Text("Signature")
                     Picker("Signature", selection: $signature) { ForEach(signatures.contains(signature) ? signatures : signatures + [signature], id: \.self) { Text("\($0[0])/\($0[1])").tag($0) } }.labelsHidden().frame(width: 78).disabled(!onBar)
                 }
             }.textFieldStyle(.roundedBorder).onSubmit(apply)
-            Text(problem ?? "Applies until the next change.").font(Theme.caption).foregroundStyle(Theme.secondary.ui).fixedSize(horizontal: false, vertical: true).frame(minHeight: 28, alignment: .top)
+            Text(problem ?? hint).font(Theme.caption).foregroundStyle(Theme.secondary.ui).fixedSize(horizontal: false, vertical: true).frame(minHeight: 28, alignment: .top)
             HStack {
                 if let e = existing, e > 0 { Button("Remove") { studio.edit("Remove Change") { $0.removeChanges(at: e) }; close() } }
                 Spacer()
@@ -105,14 +124,16 @@ struct ChangeEditor: View {
     }
     private func fill() {
         let p = studio.project, near = p.snapped(studio.live.tick, to: p.bar(at: studio.live.tick).beat), t = existing ?? (near > 0 ? near : p.barStart(1)), b = p.bar(at: t)
-        place = "\(b.index + 1)" + (t == b.start ? "" : ".\((t - b.start) / b.beat + 1)"); tempo = tempoText(p.tempo(at: t)); signature = [b.beatsPerBar, b.beatUnit]
+        place = "\(b.index + 1)" + (t == b.start ? "" : ".\((t - b.start) / b.beat + 1)"); tempo = tempoText(p.tempoSet(at: t)); signature = [b.beatsPerBar, b.beatUnit]
+        let length = p.tempoChanges.first { $0.tick == t }?.length ?? 0, e = length > 0 ? t + length : p.barStart(b.index + 4), k = p.bar(at: e); gradual = length > 0
+        until = "\(k.index + 1)" + (e == k.start ? "" : ".\((e - k.start) / k.beat + 1)"); shown = (until, e)
     }
     private func apply() {
         guard problem == nil, let t = tick, let v = bpm else { return }
         studio.edit(existing == nil ? "Add Change" : "Edit Change") { p in
             if let e = existing, e != t, studio.project.positionText(e) != studio.project.positionText(t) { p.moveChanges(from: e, to: t) }
-            let now = p.tempo(at: t)     // shown rounded; keep it exact when it was not touched
-            p.placeChange(at: t, bpm: tempo == tempoText(now) ? now : v, beats: signature[0], unit: signature[1])
+            let now = p.tempoSet(at: t)     // shown rounded; keep it exact when it was not touched
+            p.placeChange(at: t, bpm: tempo == tempoText(now) ? now : v, over: gradual && t > 0 ? (end ?? t) - t : 0, beats: signature[0], unit: signature[1])
         }
         close()
     }
@@ -155,7 +176,7 @@ struct TrackHeader: View {
                         if let i = track.instrument, studio.engine.isLoading(i.id) { ProgressView().controlSize(.mini) }
                         if let f = track.instrument.flatMap({ studio.engine.failures[$0.id] }) { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning.ui).font(.system(size: 11)).help(f) }
                         Menu {
-                            ForEach(AutomationTarget.allCases, id: \.self) { a in Button { studio.automationShown[id] = studio.automationShown[id] == a ? nil : a } label: { if studio.automationShown[id] == a { Label(a.title, systemImage: "checkmark") } else { Text(a.title) } } }
+                            ForEach(AutomationTarget.allCases.filter { $0 == .pan ? !studio.isPlaced(track) : !AutomationTarget.room.contains($0) || studio.isPlaced(track) }, id: \.self) { a in Button { studio.automationShown[id] = studio.automationShown[id] == a ? nil : a } label: { if studio.automationShown[id] == a { Label(a.title, systemImage: "checkmark") } else { Text(a.title) } } }
                             if studio.automationShown[id] != nil { Divider(); Button("Hide Automation") { studio.automationShown[id] = nil } }
                         } label: { Image(systemName: "point.topleft.down.curvedto.point.bottomright.up") }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20).help("Show automation").accessibilityLabel("Show automation")
                     }
@@ -168,7 +189,7 @@ struct TrackHeader: View {
                             Slider(value: Binding(get: { track.volume }, set: { studio.apply(.track(id, .volume), $0, key: "vol\(id)") }), in: 0...1) { if !$0 { studio.endEdit() } }.controlSize(.mini).help("Volume \(Track.faderText(track.volume)) dB").accessibilityLabel("Volume").contextMenu { LearnMenu(target: .track(id, .volume)) }
                             Meter(id: id, vertical: false).frame(height: 5)
                         }
-                        Knob(label: "Pan", value: (track.pan + 1) / 2, text: panText(track.pan), initial: 0.5, bipolar: true, size: 24, showsText: false, target: .track(id, .pan)) { studio.apply(.track(id, .pan), $0, key: "pan\(id)") }
+                        Knob(label: "Pan", value: track.value(studio.meant(id, .pan)), text: panText(track.value(studio.meant(id, .pan)) * 2 - 1), initial: 0.5, bipolar: true, size: 24, showsText: false, target: .track(id, .pan)) { studio.apply(.track(id, .pan), $0, key: "pan\(id)") }
                     }
                 }.padding(.horizontal, Theme.gap)
             }.frame(height: Theme.rowHeight - 1)
@@ -199,12 +220,13 @@ struct TrackArea: View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 HStack(spacing: Theme.gap) {
-                    Menu { Button("Drums") { studio.addTrack(.drums) }; Button("Pads") { studio.panel = .pads; studio.addKit() }; Button("Instrument") { studio.addTrack(.instrument) }; Button("Audio") { studio.addTrack(.audio) } } label: { Label("Add Track", systemImage: "plus") }.menuStyle(.borderlessButton).frame(width: 104)
+                    Menu { Button("Drummer") { studio.addDrummer() }.disabled(studio.isRecording); Button("Drums") { studio.addTrack(.drums) }; Button("Pads") { studio.panel = .pads; studio.addKit() }; Button("Instrument") { studio.addTrack(.instrument) }; Button("Audio") { studio.addTrack(.audio) } } label: { Label("Add Track", systemImage: "plus") }.menuStyle(.borderlessButton).frame(width: 104)
                     Spacer()
                     Picker("Snap", selection: $studio.snap) { ForEach(Self.snaps, id: \.1) { Text($0.0).tag($0.1) } }.controlSize(.small).frame(width: 110).help("Clips and the playhead move in these steps. Hold Control to move freely.")
                 }.font(Theme.body).padding(.horizontal, Theme.gap).frame(width: Theme.headerWidth, height: RulerView.height(studio.project)).background(Theme.panel.ui)
                 Hosted { RulerView($0) }.frame(height: RulerView.height(studio.project))
             }
+            if let m = studio.project.movie { MovieRow(movie: m) }
             GeometryReader { geo in
                 ScrollViewReader { scroller in ScrollView(.vertical) {
                     HStack(alignment: .top, spacing: 0) {
@@ -247,7 +269,7 @@ struct Strip: View {
                 }
             }
             HStack(alignment: .bottom, spacing: 6) {
-                if track.kind != .master { Knob(label: "Pan", value: (track.pan + 1) / 2, text: panText(track.pan), initial: 0.5, bipolar: true, size: 26, target: .track(id, .pan)) { studio.apply(.track(id, .pan), $0, key: "pan\(id)") } }
+                if track.kind != .master { Knob(label: "Pan", value: track.value(studio.meant(id, .pan)), text: panText(track.value(studio.meant(id, .pan)) * 2 - 1), initial: 0.5, bipolar: true, size: 26, target: .track(id, .pan)) { studio.apply(.track(id, .pan), $0, key: "pan\(id)") } }
                 Fader(track: track); Meter(id: id).frame(width: 9)
             }.frame(height: 112)
             Text("\(Track.faderText(track.volume)) dB").font(Theme.value).foregroundStyle((track.automation["volume"] == nil ? Theme.text : Theme.cycle).ui).help(track.automation["volume"] == nil ? "Volume" : "This track’s volume follows its automation")
@@ -340,7 +362,7 @@ struct EffectEditor: View {
 
 struct SoundPanel: View {
     @EnvironmentObject var studio: Studio
-    private static let groups: [(String, Range<Int>)] = [("Oscillators", 0..<7), ("Filter", 7..<10), ("Volume envelope", 10..<14), ("Filter envelope", 14..<18), ("Movement", 18..<22), ("Output", 22..<27)]
+    private static let groups: [(String, Range<Int>)] = [("Oscillators", 0..<7), ("Filter", 7..<10), ("Volume envelope", 10..<14), ("Filter envelope", 14..<18), ("Movement", 18..<22), ("Output", 22..<27), ("Character", 27..<36)]
     var body: some View {
         if let t = studio.track {
             VStack(spacing: 0) {
@@ -402,50 +424,77 @@ struct Flow: Layout {
 
 struct LibraryPanel: View {
     @EnvironmentObject var studio: Studio
-    @State private var search = ""
+    @State var search = ""
+    @State private var origin = Origin.all
+    @State private var open: Set<String> = ["My sounds", "Sample packs", "Keys"]
     private static let units = PlugIns.available(instruments: true).filter { !$0.name.hasPrefix("Apple: ") }
-    private var groups: [(String, [Instrument])] {
-        let own = studio.installed.map { ($0.category, studio.instrument($0)) }, all = own + (Presets.drums + Presets.synths + Presets.system).map { ($0.category, $0.instrument) }
-        return ["My sounds", "Drum kits", "Keys", "Bass", "Guitar", "Lead", "Pads", "Plucks", "Orchestra"].map { c in (c, all.filter { $0.0 == c && match($0.1.name) }.map(\.1)) }.filter { !$0.1.isEmpty }
+    private static let order = ["My sounds", "Drum kits", "Keys", "Organs", "Bass", "Guitar", "Lead", "Pads", "Plucks", "Synth strings", "Synth brass", "Bells and mallets", "Sequences", "Orchestra", "World", "Percussion", "Effects"]
+    private enum Origin: String, CaseIterable { case all = "All Sounds", own = "Faderwood", mac = "Roland Set in macOS", free = "Free Downloads" }
+    private struct Section: Identifiable { let id: String; let sounds: [Instrument], downloads: [RemoteInstrument]; var count: Int { sounds.count + downloads.count } }
+    private var sections: [Section] {
+        var sounds: [String: [Instrument]] = [:], downloads: [String: [RemoteInstrument]] = [:]; let there = Set(studio.installed.map(\.folder))
+        func add(_ c: String, _ i: Instrument, _ words: String = "") { if match(i.name) || match(c) || !words.isEmpty && match(words) { sounds[c, default: []].append(i) } }
+        for k in studio.installed where origin == .all || origin == .free && !k.credit.isEmpty { add(k.category, studio.instrument(k)) }
+        if origin == .all || origin == .own { for p in Presets.drums + Presets.synths { add(p.category, p.instrument, "Synth") } }
+        if origin == .all || origin == .mac { for p in Presets.system { add(p.category, p.instrument, "Roland") } }
+        if origin == .all || origin == .free { for r in RemoteInstrument.catalog where !there.contains(r.folder) && (match(r.name) || match(r.category)) { downloads[r.category, default: []].append(r) } }
+        return Self.order.map { Section(id: $0, sounds: sounds[$0] ?? [], downloads: downloads[$0] ?? []) }.filter { $0.count > 0 }
     }
     private func match(_ s: String) -> Bool { search.isEmpty || s.localizedCaseInsensitiveContains(search) }
     var body: some View {
         VStack(spacing: 0) {
-            PanelHeader(title: "Library") { Spacer(); Button { Commands.addSound(studio) } label: { Image(systemName: "plus") }.buttonStyle(.borderless).help("Add an SFZ instrument or SoundFont").accessibilityLabel("Add an SFZ instrument or SoundFont") }
-            TextField("Search sounds", text: $search).textFieldStyle(.roundedBorder).padding(Theme.gap)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 1) {
-                    let packs = Studio.packs.filter { match($0.name) }
-                    if !packs.isEmpty { heading("Sample packs"); ForEach(packs) { p in item(p.name) { studio.choose(p) }.help(p.credit) } }
-                    ForEach(groups, id: \.0) { g in heading(g.0); ForEach(g.1, id: \.id) { row($0) } }
-                    let units = Self.units.filter { match($0.name) }
-                    if !units.isEmpty { heading("Plug-in instruments"); ForEach(units, id: \.self) { u in row({ var i = Instrument(.audioUnit, name: u.name); i.audioUnit = u; return i }()) } }
-                    let remote = RemoteInstrument.catalog.filter { match($0.name) && !studio.library.isInstalled($0) }
-                    if !remote.isEmpty { heading("Free downloads"); ForEach(remote) { Download(item: $0) }; Text("Salamander piano by Alexander Holm (CC BY 3.0). VSCO 2 and Virtuosity Drums by Versilian Studios (CC0).").font(Theme.caption).foregroundStyle(Theme.faint.ui).padding(Theme.gap) }
-                    if packs.isEmpty && groups.isEmpty && units.isEmpty && remote.isEmpty { Text("No sounds match “\(search)”.").font(Theme.body).foregroundStyle(Theme.secondary.ui).padding(Theme.pad) }
-                }.padding(.bottom, Theme.pad)
-            }
+            let loops = studio.showLoops, help = loops ? "Add a folder of your own loops" : "Add an SFZ instrument or SoundFont"
+            PanelHeader(title: "Library") { Spacer(); Button { if loops { Commands.addLoops(studio) } else { Commands.addSound(studio) } } label: { Image(systemName: "plus") }.buttonStyle(.borderless).help(help).accessibilityLabel(help) }
+            Picker("Show", selection: $studio.showLoops) { Text("Sounds").tag(false); Text("Loops").tag(true) }.pickerStyle(.segmented).labelsHidden().padding([.horizontal, .top], Theme.gap)
+            if loops { LoopBrowser() } else { sounds }
         }.background(Theme.window.ui)
     }
-    private func heading(_ s: String) -> some View { Text(s).font(Theme.strong).foregroundStyle(Theme.secondary.ui).padding(.horizontal, Theme.pad).padding(.top, Theme.pad).padding(.bottom, 3) }
-    private func item(_ name: String, _ choose: @escaping () -> Void) -> some View {
-        let on = studio.track?.instrument?.name == name
-        return Button(action: choose) { Text(name).font(Theme.body).foregroundStyle(Theme.text.ui).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Theme.pad).frame(height: 24).background((on ? Theme.accent.withAlphaComponent(0.28) : .clear).ui).contentShape(Rectangle()) }
+    private var sounds: some View {
+        VStack(spacing: 0) {
+            TextField("Search sounds", text: $search).textFieldStyle(.roundedBorder).padding([.horizontal, .top], Theme.gap)
+            Picker("From", selection: $origin) { ForEach(Origin.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.labelsHidden().padding(Theme.gap).help("Where the sounds come from")
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    let packs = origin == .all || origin == .own ? Studio.packs.filter { match($0.name) || match("Sample packs") } : [], units = origin == .all ? Self.units.filter { match($0.name) } : [], groups = sections
+                    if !packs.isEmpty { heading("Sample packs", packs.count); if shows("Sample packs") { ForEach(packs) { p in item(p.name, studio.track?.instrument?.name == p.name) { studio.choose(p) }.help(p.credit) } } }
+                    ForEach(groups) { g in
+                        heading(g.id, g.count)
+                        if shows(g.id) { ForEach(g.sounds, id: \.id) { row($0) }; ForEach(g.downloads, id: \.name) { Download(item: $0) } }
+                    }
+                    if !units.isEmpty { heading("Plug-in instruments", units.count); if shows("Plug-in instruments") { ForEach(units, id: \.self) { u in row({ var i = Instrument(.audioUnit, name: u.name); i.audioUnit = u; return i }()) } } }
+                    if packs.isEmpty && groups.isEmpty && units.isEmpty { Text(search.isEmpty ? "Nothing here yet." : "No sounds match “\(search)”.").font(Theme.body).foregroundStyle(Theme.secondary.ui).padding(Theme.pad) }
+                }.padding(.bottom, Theme.pad)
+            }
+        }
+    }
+    /// A search opens every section it finds something in.
+    private func shows(_ s: String) -> Bool { !search.isEmpty || open.contains(s) }
+    private func heading(_ s: String, _ count: Int) -> some View {
+        Button { if open.contains(s) { open.remove(s) } else { open.insert(s) } } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).rotationEffect(.degrees(shows(s) ? 90 : 0)).frame(width: 10)
+                Text(s).font(Theme.strong); Spacer(); Text("\(count)").font(Theme.caption).foregroundStyle(Theme.faint.ui)
+            }.foregroundStyle(Theme.secondary.ui).padding(.horizontal, Theme.gap).frame(height: 28).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(!search.isEmpty).accessibilityLabel("\(s), \(count) sounds").accessibilityValue(shows(s) ? "Open" : "Closed")
+    }
+    private func item(_ name: String, _ on: Bool, _ choose: @escaping () -> Void) -> some View {
+        Button(action: choose) { Text(name).font(Theme.body).foregroundStyle(Theme.text.ui).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, Theme.gap + 16).padding(.trailing, Theme.pad).frame(height: 24).background((on ? Theme.accent.withAlphaComponent(0.28) : .clear).ui).contentShape(Rectangle()) }
             .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
     }
     private func row(_ i: Instrument) -> some View {
-        item(i.name) { studio.choose(i) }
-            .contextMenu { if let k = studio.installed.first(where: { $0.name == i.name }) { if !k.credit.isEmpty { Text(k.credit) }; Button("Move to Trash") { try? studio.library.remove(k); studio.installed = studio.library.installed() } } }
+        let mine = studio.installed.first { k in switch i.source { case .sfz(let f, _), .soundBank(let f, _, _, _): return f == k.folder; default: return false } }, now = studio.track?.instrument
+        return item(i.name, now?.name == i.name && now?.source == i.source) { studio.choose(i) }
+            .help(mine?.credit ?? (i.isSoundBank ? "From the sound set that comes with macOS, © 1997 Roland Corporation" : ""))
+            .contextMenu { if let k = mine { if !k.credit.isEmpty { Text(k.credit) }; Button("Move to Trash") { try? studio.library.remove(k); studio.installed = studio.library.installed() } } }
     }
     private struct Download: View {
         @EnvironmentObject var studio: Studio
         let item: RemoteInstrument
         var body: some View {
             HStack(spacing: 6) {
-                VStack(alignment: .leading, spacing: 0) { Text(item.name).font(Theme.body).foregroundStyle(Theme.text.ui).lineLimit(1); Text("\(item.megabytes) MB").font(Theme.caption).foregroundStyle(Theme.faint.ui) }
-                Spacer()
-                if let p = studio.downloads[item.id] { ProgressView(value: p).frame(width: 54).accessibilityLabel("Downloading") } else { Button { studio.download(item) } label: { Image(systemName: "arrow.down.circle") }.buttonStyle(.borderless).help("Download \(item.name), \(item.megabytes) MB").accessibilityLabel("Download \(item.name)") }
-            }.padding(.horizontal, Theme.pad).frame(height: 36).help("\(item.library.title), \(item.library.licence)")
+                Text(item.name).font(Theme.body).foregroundStyle(Theme.secondary.ui).lineLimit(1); Spacer(); Text("\(item.megabytes) MB").font(Theme.caption).foregroundStyle(Theme.faint.ui).fixedSize()
+                if let p = studio.downloads[item.id] { ProgressView(value: p).frame(width: 40).accessibilityLabel("Downloading") } else { Button { studio.download(item) } label: { Image(systemName: "arrow.down.circle") }.buttonStyle(.borderless).help("Download \(item.name), \(item.megabytes) MB").accessibilityLabel("Download \(item.name)") }
+            }.padding(.leading, Theme.gap + 16).padding(.trailing, Theme.gap).frame(height: 24).help("\(item.library.title) by \(item.library.credit), \(item.library.licence)")
         }
     }
 }
