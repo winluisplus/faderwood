@@ -18,7 +18,9 @@ struct Knob: View {
             if showsText { Text(learning ? "Move a knob" : text).font(Theme.value).foregroundStyle((learning ? Theme.warning : Theme.text).ui).lineLimit(1) }
         }
         .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 1).onChanged { d in
+        // Measured in the window: a shorter value ("0.0" after "-0.1") moves the knob a little, and measured from the
+        // knob that would count as a drag, change the value back, move the knob again, and never end.
+        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { d in
             if from == nil { from = value }
             let fine = NSEvent.modifierFlags.contains(.shift) ? 800.0 : 160.0
             change(min(max(from! + (d.translation.width - d.translation.height) / fine, 0), 1))
