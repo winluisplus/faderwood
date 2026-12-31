@@ -6,8 +6,8 @@
   <key>CFBundleExecutable</key><string>Faderwood</string>
   <key>CFBundleIconFile</key><string>Faderwood</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.8.3</string>
-  <key>CFBundleVersion</key><string>16</string>
+  <key>CFBundleShortVersionString</key><string>0.9.0</string>
+  <key>CFBundleVersion</key><string>17</string>
   <key>NSHumanReadableCopyright</key><string>© 2026 WinLuisPlus. Free software under the GNU GPL, version 3 or later, with no warranty.</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
@@ -16,7 +16,11 @@
   <key>CFBundleDocumentTypes</key><array><dict>
     <key>CFBundleTypeName</key><string>Faderwood Project</string><key>CFBundleTypeRole</key><string>Editor</string>
     <key>LSHandlerRank</key><string>Owner</string><key>LSItemContentTypes</key><array><string>org.faderwood.project</string><string>org.overdub.project</string></array>
-    <key>LSTypeIsPackage</key><true/></dict></array>
+    <key>LSTypeIsPackage</key><true/></dict><dict>
+    <key>CFBundleTypeName</key><string>FL Studio Project</string><key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>com.image-line.flp</string></array></dict><dict>
+    <key>CFBundleTypeName</key><string>MIDI File</string><key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>public.midi-audio</string></array></dict></array>
   <key>UTExportedTypeDeclarations</key><array><dict>
     <key>UTTypeIdentifier</key><string>org.faderwood.project</string><key>UTTypeDescription</key><string>Faderwood Project</string>
     <key>UTTypeConformsTo</key><array><string>com.apple.package</string><string>public.composite-content</string></array>
@@ -24,5 +28,8 @@
   <key>UTImportedTypeDeclarations</key><array><dict>
     <key>UTTypeIdentifier</key><string>org.overdub.project</string><key>UTTypeDescription</key><string>Overdub Project</string>
     <key>UTTypeConformsTo</key><array><string>com.apple.package</string><string>public.composite-content</string></array>
-    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>overdub</string></array></dict></dict></array>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>overdub</string></array></dict></dict><dict>
+    <key>UTTypeIdentifier</key><string>com.image-line.flp</string><key>UTTypeDescription</key><string>FL Studio Project</string>
+    <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>flp</string></array></dict></dict></array>
 </dict></plist>

@@ -118,6 +118,8 @@ struct Preferences: Codable {
     private var heardLoudness = LoudnessMeter()
     @Published var recordingMoves = false              // dragging a sound in the room writes its movement
     var drawnMoves: [String: [AutomationPoint]] = [:]
+    @Published var readingSong = false                 // a file from another program is being read
+    var openedName: String?                            // what such a file was called, for saving
     @Published var showScore = false                   // a clip’s notes are shown as sheet music
     @Published var scoreStep = 240                     // the shortest note a score writes
     @Published var scoreLength = 960
@@ -434,6 +436,7 @@ struct Preferences: Codable {
     }
 
     func importAudio(_ urls: [URL], track id: UUID? = nil, at tick: Int? = nil, scene: Int? = nil) {
+        if let s = urls.first(where: Self.isSong) { addSong(s, at: tick) }; let urls = urls.filter { !Self.isSong($0) }; guard !urls.isEmpty else { return }
         if let m = urls.first(where: Self.isMovie) { importMovie(m, at: tick ?? 0) }
         importSound(urls.filter { !Self.isMovie($0) }, track: id, at: tick, scene: scene)
     }
@@ -522,7 +525,7 @@ struct Preferences: Codable {
     private func adopt(_ f: ProjectFile, _ p: Project, untitled: Bool, dirty: Bool) {
         if isPlaying { stop() }; stopPreview(); placedLoops = [:]; cancelSampling(); mastering?.cancel(); selectedPad = 0; heardLoudness = LoudnessMeter(); loudness = heardLoudness
         engine.open(audioFolder: f.audio); file = f; isUntitled = untitled; waveforms = [:]; drawing = []
-        history = History(); project = p; isDirty = dirty; showMovie = p.movie != nil; movieWindowChanged(); openClip = nil; selectedClips = []; automationShown = [:]
+        history = History(); project = p; isDirty = dirty; openedName = nil; showMovie = p.movie != nil; movieWindowChanged(); openClip = nil; selectedClips = []; automationShown = [:]
         selectedTrack = p.tracks.first { $0.kind == .instrument }?.id ?? p.tracks.first?.id
         live.tick = 0; engine.seek(0); timeline.scroll = 0; flush(); resetGrid()
         if !untitled { preferences.lastProject = f.url.path; NSDocumentController.shared.noteNewRecentDocumentURL(f.url) } else { preferences.lastProject = nil }
@@ -542,6 +545,8 @@ struct Preferences: Codable {
         if options.opensLastSong, let last = preferences.lastProject, FileManager.default.fileExists(atPath: last), openProject(URL(fileURLWithPath: last)) { return }
         newProject()
     }
+    /// Work from another program’s file becomes a new song that hasn’t been saved.
+    func adopt(read p: Project, in f: ProjectFile, name: String) { adopt(f, p, untitled: true, dirty: true); openedName = name; writeAutosave() }
     @discardableResult func openProject(_ url: URL) -> Bool {
         guard confirmLeaving() else { return false }
         do {
@@ -568,7 +573,7 @@ struct Preferences: Codable {
         catch { notice = Notice(text: "The project couldn’t be saved. \(error.localizedDescription)", isError: true); return false }
     }
     @discardableResult func saveAs() -> Bool {
-        let panel = NSSavePanel(); panel.title = "Save Project"; panel.nameFieldStringValue = isUntitled ? "My Song" : file.name + " copy"; panel.allowedContentTypes = [.faderwood]
+        let panel = NSSavePanel(); panel.title = "Save Project"; panel.nameFieldStringValue = isUntitled ? openedName ?? "My Song" : file.name + " copy"; panel.allowedContentTypes = [.faderwood]
         if isUntitled, let d = options.songsFolder { panel.directoryURL = URL(fileURLWithPath: d) }
         guard panel.runModal() == .OK, let url = panel.url else { return false }
         return save(to: url)

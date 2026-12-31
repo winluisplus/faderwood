@@ -8,6 +8,12 @@ it's open source, and if you have used Logic Pro you will find your way around q
 
 ![A song in Faderwood: drums, piano, guitar, bass and lead on the timeline, with the piano roll open below](docs/studio.png)
 
+## New in 0.9
+
+**[Open FL Studio projects and MIDI files](#open-fl-studio-projects-and-midi-files).** Bring in the notes,
+patterns, audio clips and tempo of an `.flp`, or open any `.mid`. Export a song as a MIDI file to carry on
+somewhere else.
+
 ## New in 0.8
 
 - **[Connect your controller](#connect-your-controller).** Plug it in, and Faderwood draws it and shows you what everything does.
@@ -508,6 +514,23 @@ remove it. The tempo and signature at the top belong to the part of the song und
 
 Notes and automation follow the tempo. Recordings keep their speed unless **Follow tempo** is on.
 Projects with changes need this version or later.
+
+## Open FL Studio projects and MIDI files
+
+Choose **File > Open** and pick an `.flp` or `.mid` file. It opens as a new song. To add its tracks to
+the song you have open, choose **File > Import MIDI or FL Studio File**, or drop the file on the tracks.
+
+From FL Studio you get the notes, the patterns where the playlist puts them, audio clips, the tempo and
+time signatures, names, volumes and what is muted. FL Studio's own instruments, plug-ins, mixer effects
+and automation don't come along: similar sounds play the notes, and you can choose others. Sound files
+are found where the project says, or next to it. Faderwood tells you what it couldn't bring.
+
+To take a song to FL Studio or another program, choose **File > Export MIDI File**. It has the notes and
+tempo. Faderwood can't write `.flp` files.
+
+FL Studio's format isn't published. Reading it relies on what the
+[PyFLP](https://github.com/demberto/PyFLP) project found out, and some versions may not open. Image-Line,
+who make FL Studio, have no part in Faderwood.
 
 ## Not included
 

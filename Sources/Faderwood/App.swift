@@ -30,7 +30,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
     private var opened = false
     func application(_ a: NSApplication, open urls: [URL]) {
-        if let p = urls.first(where: { ["faderwood", "overdub"].contains($0.pathExtension) }) { opened = Studio.shared.openProject(p) || opened } else { Studio.shared.importAudio(urls) }
+        if let p = urls.first(where: { ["faderwood", "overdub"].contains($0.pathExtension) }) { opened = Studio.shared.openProject(p) || opened } else if let u = urls.first(where: Studio.isSong) { opened = Studio.shared.openSong(u) || opened } else { Studio.shared.importAudio(urls) }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply {
@@ -83,8 +83,9 @@ struct MenuCommands: SwiftUI.Commands {
             let earlier = studio.isUntitled ? [] : studio.file.versions
             Menu("Go Back to Earlier Version") { ForEach(earlier, id: \.url) { v in Button(v.date.formatted(date: .abbreviated, time: .standard)) { studio.goBack(to: v) } } }.disabled(earlier.isEmpty || studio.isRecording)
             Divider(); Button("Import Audio…") { Commands.importAudio(studio, at: nil, track: nil) }.keyboardShortcut("i", modifiers: [.command, .shift])
+            Button("Import MIDI or FL Studio File…") { Commands.importSong(studio) }.disabled(studio.isRecording || studio.readingSong)
             Button("Import Movie…") { studio.chooseMovie() }.disabled(studio.isRecording || studio.importingMovie)
-            Button("Add Instrument or SoundFont…") { Commands.addSound(studio) }; Button("Export…") { studio.showExport = true }.keyboardShortcut("e")
+            Button("Add Instrument or SoundFont…") { Commands.addSound(studio) }; Button("Export…") { studio.showExport = true }.keyboardShortcut("e"); Button("Export MIDI File…") { Commands.exportMidi(studio) }
             Divider(); Menu("Score of This Track") { ScoreMenu(track: studio.track?.playsNotes == true ? studio.selectedTrack : UUID()).environmentObject(studio) }.disabled(studio.track?.playsNotes != true); Menu("Score of Whole Song") { ScoreMenu(track: nil).environmentObject(studio) }
         }
         CommandGroup(replacing: .undoRedo) {
@@ -113,7 +114,12 @@ struct MenuCommands: SwiftUI.Commands {
 }
 
 @MainActor enum Commands {
-    static func open(_ s: Studio) { let o = NSOpenPanel(); o.allowedContentTypes = [.faderwood, .earlier]; o.treatsFilePackagesAsDirectories = false; if o.runModal() == .OK, let u = o.url { s.openProject(u) } }
+    static func open(_ s: Studio) { let o = NSOpenPanel(); o.allowedContentTypes = [.faderwood, .earlier] + Studio.songTypes; o.treatsFilePackagesAsDirectories = false; if o.runModal() == .OK, let u = o.url { if Studio.isSong(u) { s.openSong(u) } else { s.openProject(u) } } }
+    static func importSong(_ s: Studio) { let o = NSOpenPanel(); o.message = "Its tracks are added to this song, from the bar at the playhead"; o.allowedContentTypes = Studio.songTypes; if o.runModal() == .OK, let u = o.url { s.addSong(u) } }
+    static func exportMidi(_ s: Studio) {
+        let p = NSSavePanel(); p.message = "The notes and tempo, without the sounds. Any music program can open it."; p.allowedContentTypes = [.midi]; p.nameFieldStringValue = s.isUntitled ? "My Song" : s.file.name
+        if p.runModal() == .OK, let u = p.url { s.exportMidi(to: u) }
+    }
     static func importAudio(_ s: Studio, at tick: Int?, track: UUID?) { let o = NSOpenPanel(); o.allowedContentTypes = [.audio]; o.allowsMultipleSelection = true; if o.runModal() == .OK { s.importAudio(o.urls, track: track, at: tick) } }
     static func addSound(_ s: Studio) { let o = NSOpenPanel(); o.message = "Choose an SFZ instrument or a SoundFont"; o.allowedContentTypes = ["sfz", "sf2", "dls"].compactMap { UTType(filenameExtension: $0) }; if o.runModal() == .OK, let u = o.url { s.addSound(u) } }
     static func rename(_ s: Studio, _ c: Clip) {

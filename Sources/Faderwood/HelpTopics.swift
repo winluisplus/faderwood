@@ -240,8 +240,13 @@ struct HelpTopic: Identifiable, Hashable {
             If the sound went to the wrong place after you plugged something in, choose the output in **Settings > Audio**.
             """, "glitch pop cpu slow performance problem dropouts troubleshooting"),
         t("Files and settings", "Open a Logic project", """
-            Faderwood can’t open Logic projects. In Logic, export the tracks as audio files, then import those here with **File > Import Audio…**.
+            Faderwood can’t open Logic projects. In Logic, export the tracks as audio files, then import those here with **File > Import Audio…**. Notes can come as a MIDI file.
             """, "import logic pro x ableton stems"),
+        t("Files and settings", "Open an FL Studio project or a MIDI file", """
+            Choose **File > Open…** and pick an **.flp** or **.mid** file. It becomes a new song. To add it to the song you have open, use **File > Import MIDI or FL Studio File…** or drop it on the tracks.
+            The notes, patterns, audio clips, tempo and volumes come along. FL Studio’s own instruments, effects and automation don’t, so similar sounds play the notes. If a sound file wasn’t found, put it next to the project and open it again.
+            To go the other way, choose **File > Export MIDI File…** and open that in FL Studio.
+            """, "flp fruity loops image-line midi mid import export convert"),
         t("Files and settings", "Report a problem", """
             Faderwood is free and open source. If something is odd or missing, open an issue at **github.com/winluisplus/faderwood/issues** and say what you were doing, and which Mac and controller you use.
             """, "bug support contact github feedback issue"),

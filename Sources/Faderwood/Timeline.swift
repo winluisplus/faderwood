@@ -406,7 +406,7 @@ final class TracksView: StudioView {
 
     // MARK: Dropping files
 
-    private func urls(_ i: NSDraggingInfo) -> [URL] { i.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingContentsConformToTypes: [UTType.audio.identifier, UTType.movie.identifier]]) as? [URL] ?? [] }
+    private func urls(_ i: NSDraggingInfo) -> [URL] { i.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingContentsConformToTypes: [UTType.audio.identifier, UTType.movie.identifier] + Studio.songTypes.map(\.identifier)]) as? [URL] ?? [] }
     override func draggingUpdated(_ i: NSDraggingInfo) -> NSDragOperation {
         guard !studio.isRecording, studio.loop(on: i.draggingPasteboard) != nil || !urls(i).isEmpty else { return [] }
         dropRow = row(convert(i.draggingLocation, from: nil).y); needsDisplay = true; return .copy
