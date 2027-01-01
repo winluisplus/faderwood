@@ -8,6 +8,7 @@ struct Options: Codable, Equatable {
     // General
     var workspace = Workspace.standard
     var opensLastSong = true
+    var showsWelcome = true
     var newTracks = NewTracks.band
     var newTempo = 120.0, newSignature = [4, 4]
     var newCountIn = 1, newClick = true, newSnap = 240

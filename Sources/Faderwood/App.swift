@@ -25,11 +25,12 @@ extension Studio {
 final class Delegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.setActivationPolicy(.regular); NSApp.activate(ignoringOtherApps: true); NSWindow.allowsAutomaticWindowTabbing = false
-        if !opened { Studio.shared.restore() }
+        if !opened { Studio.shared.restore(); Studio.shared.welcome() }
         Keys.install(Studio.shared); Help.shared.install()
     }
     private var opened = false
     func application(_ a: NSApplication, open urls: [URL]) {
+        Studio.shared.wantsWelcome = false; Studio.shared.showWelcome = false
         if let p = urls.first(where: { ["faderwood", "overdub"].contains($0.pathExtension) }) { opened = Studio.shared.openProject(p) || opened } else if let u = urls.first(where: Studio.isSong) { opened = Studio.shared.openSong(u) || opened } else { Studio.shared.importAudio(urls) }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { true }
@@ -65,7 +66,8 @@ struct MainView: View {
         .environment(\.deck, Deck(studio: studio)).environment(\.learning, studio.learning)
         .id(studio.lookTurn).background(Theme.window.ui).overlay(alignment: .bottom) { if let n = studio.notice { NoticeBar(notice: n) } }
         .sheet(isPresented: $studio.showTour, onDismiss: { studio.tourClosed() }) { TourSheet(studio).preferredColorScheme(.dark) }
-        .sheet(item: $studio.settingUp) { g in ControllerSheet(studio, g).preferredColorScheme(.dark) }
+        .sheet(isPresented: $studio.showWelcome, onDismiss: { studio.welcomeClosed() }) { WelcomeSheet().environmentObject(studio).preferredColorScheme(Theme.scheme) }
+        .sheet(item: $studio.settingUp, onDismiss: { studio.welcomeIfWanted() }) { g in ControllerSheet(studio, g).preferredColorScheme(.dark) }
         .sheet(isPresented: $studio.showExport) { ExportSheet().environmentObject(studio) }
     }
 }
@@ -75,8 +77,9 @@ struct MenuCommands: SwiftUI.Commands {
     var body: some SwiftUI.Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Project") { studio.newProject() }.keyboardShortcut("n")
+            Button("New from Template…") { studio.showWelcome = true; Keys.window?.makeKeyAndOrderFront(nil) }.keyboardShortcut("n", modifiers: [.command, .shift]).disabled(studio.isRecording || studio.showTour || studio.settingUp != nil || studio.showExport)
             Button("Open…") { Commands.open(studio) }.keyboardShortcut("o")
-            Menu("Open Recent") { ForEach(NSDocumentController.shared.recentDocumentURLs, id: \.self) { u in Button(u.deletingPathExtension().lastPathComponent) { studio.openProject(u) } } }
+            Menu("Open Recent") { ForEach(studio.recentSongs, id: \.self) { u in Button(u.deletingPathExtension().lastPathComponent) { studio.openProject(u) } } }
         }
         CommandGroup(replacing: .saveItem) {
             Button("Save") { studio.save() }.keyboardShortcut("s"); Button("Save As…") { studio.saveAs() }.keyboardShortcut("s", modifiers: [.command, .shift])
@@ -114,7 +117,7 @@ struct MenuCommands: SwiftUI.Commands {
 }
 
 @MainActor enum Commands {
-    static func open(_ s: Studio) { let o = NSOpenPanel(); o.allowedContentTypes = [.faderwood, .earlier] + Studio.songTypes; o.treatsFilePackagesAsDirectories = false; if o.runModal() == .OK, let u = o.url { if Studio.isSong(u) { s.openSong(u) } else { s.openProject(u) } } }
+    @discardableResult static func open(_ s: Studio) -> Bool { let o = NSOpenPanel(); o.allowedContentTypes = [.faderwood, .earlier] + Studio.songTypes; o.treatsFilePackagesAsDirectories = false; guard o.runModal() == .OK, let u = o.url else { return false }; return Studio.isSong(u) ? s.openSong(u) : s.openProject(u) }
     static func importSong(_ s: Studio) { let o = NSOpenPanel(); o.message = "Its tracks are added to this song, from the bar at the playhead"; o.allowedContentTypes = Studio.songTypes; if o.runModal() == .OK, let u = o.url { s.addSong(u) } }
     static func exportMidi(_ s: Studio) {
         let p = NSSavePanel(); p.message = "The notes and tempo, without the sounds. Any music program can open it."; p.allowedContentTypes = [.midi]; p.nameFieldStringValue = s.isUntitled ? "My Song" : s.file.name

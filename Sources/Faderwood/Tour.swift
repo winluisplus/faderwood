@@ -66,6 +66,6 @@ extension Studio {
     /// The tour is over: it won’t come back by itself, and a controller that was waiting gets its turn.
     func tourClosed() {
         if preferences.tourSeen != true { preferences.tourSeen = true }
-        if let g = waiting, gear.contains(g) { settingUp = g }; waiting = nil
+        if let g = waiting, gear.contains(g) { settingUp = g }; waiting = nil; welcomeIfWanted()
     }
 }

@@ -8,6 +8,13 @@ it's open source, and if you have used Logic Pro you will find your way around q
 
 ![A song in Faderwood: drums, piano, guitar, bass and lead on the timeline, with the piano roll open below](docs/studio.png)
 
+## New in 0.10
+
+**Start from a style.** A welcome window greets you with templates for house, techno, pop, hip-hop, trap and
+more, and with your recent projects.
+
+<img src="docs/welcome.png" width="760" alt="The welcome window: wooden faders on the left, templates for eleven styles and recent projects on the right">
+
 ## New in 0.9
 
 **[Open FL Studio projects and MIDI files](#open-fl-studio-projects-and-midi-files).** Bring in the notes,
@@ -225,6 +232,10 @@ bass, so you can see how a whole song is put together. [More about it](Examples/
 
 The first time it opens, a one-minute animated tour shows what Faderwood can do. To see it again,
 choose **Help > Welcome Tour**.
+
+After that, the welcome window greets you. Start from one of eleven styles, each with a beat, bass and chords
+to build on, or go back to a recent project. To open Faderwood without it, turn it off in Settings. It's also
+at **File > New from Template**.
 
 macOS asks for the microphone the first time you use an audio input.
 

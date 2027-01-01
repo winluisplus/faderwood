@@ -16,7 +16,7 @@ extension Studio {
         let new = now.filter { !gear.contains($0) && $0.isPhysical && preferences.controllerModels?[$0.key] == nil }; gear = now
         guard let g = new.first(where: { model(of: $0).isKnown }) ?? new.first else { return }
         let m = model(of: g)
-        if m.isKnown, showTour { waiting = g; return }
+        if m.isKnown, showTour || showWelcome { waiting = g; return }
         // A sound card with MIDI sockets isn’t worth a window, and nothing should cover a take.
         if m.isKnown, !isPlaying, !isRecording, settingUp == nil, !showExport { settingUp = g }
         else { remember(g, as: m); notice = Notice(text: "\(g.name) is connected and ready to play.", action: "Set Up") { [weak self] in self?.settingUp = g } }

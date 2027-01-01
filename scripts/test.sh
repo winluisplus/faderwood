@@ -12,7 +12,10 @@ names=("$@"); [ $# -gt 0 ] || names=($(grep -hoE 'class [A-Za-z]+: XCTestCase' T
 [ $# -gt 0 ] || names=(${names[@]/AppTests/} $(sed -n '/class AppTests/,/^}/p' Tests/FaderwoodTests/AppTests.swift | grep -oE 'func test[A-Za-z]+' | sed 's|func |AppTests/|'))
 # A few at a time: many tests measure time, and an overloaded Mac makes them fail for no reason.
 export logs=$(mktemp -d) bundle
-printf '%s\n' "${names[@]}" | xargs -P "${JOBS:-6}" -I{} bash -c 'n={}; xcrun xctest -XCTest "FaderwoodTests.$n" "$bundle" > "$logs/${n//\//.}" 2>&1 || touch "$logs/${n//\//.}.failed"'
+run='n={}; xcrun xctest -XCTest "FaderwoodTests.$n" "$bundle" > "$logs/${n//\//.}" 2>&1 || touch "$logs/${n//\//.}.failed"'
+# The live test times notes against the real sound output, so it has the Mac to itself at the end.
+printf '%s\n' "${names[@]}" | grep -v '^LiveTests' | xargs -P "${JOBS:-6}" -I{} bash -c "$run"
+printf '%s\n' "${names[@]}" | grep '^LiveTests' | xargs -I{} bash -c "$run"
 failed=0
 for i in "${!names[@]}"; do
   f="$logs/${names[$i]//\//.}"; [ ! -e "$f.failed" ] || { failed=1; echo "FAILED ${names[$i]}"; }

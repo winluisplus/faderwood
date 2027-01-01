@@ -17,6 +17,11 @@ struct HelpTopic: Identifiable, Hashable {
             4. Choose **Add Track** for the next part, and record again. You hear what you have so far.
             5. Open the **Mixer** ({mixer}) to balance the parts, then choose **File > Export**.
             """, "begin begginer new getting started tutorial how"),
+        t("Start", "Begin from a template", """
+            The welcome window has a template for each style, with a beat, bass and chords to build on. Space plays them round and round, and {cycle} lets the song run on.
+            Everything in it can be changed. Open the beat to change how the drummer plays, and put your own parts on the Lead and Voice tracks.
+            To get back to the window, choose **File > New from Template…**. To start without it, turn off **Show the welcome window** in Settings.
+            """, "welcome window template style house techno pop trap start recent projects"),
         t("Start", "Find your way around", """
             The buttons at the top left open the Library and the panels at the bottom: Editor ({editor}), Sound ({sound}), Pads ({pads}), Mixer ({mixer}), Master ({master}) and Spatial ({spatial}). Press the same key again to close one.
             Playing and recording are in the middle, beside the position, tempo and time signature. Your controller’s name is at the top right.

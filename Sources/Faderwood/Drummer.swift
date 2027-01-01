@@ -24,7 +24,7 @@ extension Studio {
             flush(); if let c = openClip { open(c) }
         }
     }
-    private func kit(for s: Drummer.Style, _ f: ProjectFile) async throws -> Instrument? {
+    func kit(for s: Drummer.Style, _ f: ProjectFile) async throws -> Instrument? {
         guard let pack = Self.packs.first(where: { $0.name == s.pack }) else { return Presets.drums[0].instrument }
         return try await kit(pack, into: f.audio)
     }

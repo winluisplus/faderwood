@@ -47,6 +47,7 @@ private struct GeneralPage: View {
                 Picker("Workspace", selection: $studio.options.workspace) { ForEach(Options.Workspace.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
                 Hint(studio.options.workspace == .pro ? "Pro adds a clip grid you play live, scenes, and a row of devices for each track. It’s made for bigger sessions." : "Standard shows your song along a timeline, with the tools for it below.")
                 Picker("When Faderwood opens", selection: $studio.options.opensLastSong) { Text("Open the last song").tag(true); Text("Start a new song").tag(false) }
+                Toggle("Show the welcome window", isOn: $studio.options.showsWelcome)
                 Toggle("Keep the playhead in view while playing", isOn: $studio.options.followsPlayhead)
             }
             Section("New songs") {

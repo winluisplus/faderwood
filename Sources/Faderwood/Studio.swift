@@ -46,6 +46,7 @@ struct Preferences: Codable {
     var controllerModels: [String: String]?      // by `Gear.key`, the model it was set up as
     var controllerControls: [String: [ControlID]]?      // the knobs and faders each one was set up with, so two can be used together
     var tourSeen: Bool?
+    var recentSongs: [String]?            // paths, the latest first
     static var store = UserDefaults.standard
     static func load() -> Preferences { store.data(forKey: "preferences").flatMap { try? JSONDecoder().decode(Preferences.self, from: $0) } ?? Preferences() }
     func save() { Self.store.set(try? JSONEncoder().encode(self), forKey: "preferences") }
@@ -86,6 +87,8 @@ struct Preferences: Codable {
     @Published var controllers: [String] = []
     @Published var learning: ControlTarget?
     @Published var showTour = false
+    @Published var showWelcome = false
+    var wantsWelcome = false                                 // comes when nothing else is open
     @Published var waiting: Gear?                            // plugged in while the tour is on
     @Published var gear: [Gear] = []
     @Published var settingUp: Gear?               // its window is open
@@ -522,13 +525,13 @@ struct Preferences: Codable {
         p.addTrack(.audio, name: "Audio")
         return p
     }
-    private func adopt(_ f: ProjectFile, _ p: Project, untitled: Bool, dirty: Bool) {
+    func adopt(_ f: ProjectFile, _ p: Project, untitled: Bool, dirty: Bool) {
         if isPlaying { stop() }; stopPreview(); placedLoops = [:]; cancelSampling(); mastering?.cancel(); selectedPad = 0; heardLoudness = LoudnessMeter(); loudness = heardLoudness
         engine.open(audioFolder: f.audio); file = f; isUntitled = untitled; waveforms = [:]; drawing = []
         history = History(); project = p; isDirty = dirty; openedName = nil; showMovie = p.movie != nil; movieWindowChanged(); openClip = nil; selectedClips = []; automationShown = [:]
         selectedTrack = p.tracks.first { $0.kind == .instrument }?.id ?? p.tracks.first?.id
         live.tick = 0; engine.seek(0); timeline.scroll = 0; flush(); resetGrid()
-        if !untitled { preferences.lastProject = f.url.path; NSDocumentController.shared.noteNewRecentDocumentURL(f.url) } else { preferences.lastProject = nil }
+        if !untitled { preferences.lastProject = f.url.path; remember(song: f.url); NSDocumentController.shared.noteNewRecentDocumentURL(f.url) } else { preferences.lastProject = nil }
         if !engine.missingFiles.isEmpty { notice = Notice(text: "Some audio files are missing: \(engine.missingFiles.sorted().joined(separator: ", ")). Those clips stay silent until you locate them.", isError: true) }
         recoverTakes(); if !dirty { clearOldMovies() }
     }
@@ -591,7 +594,7 @@ struct Preferences: Codable {
             try FileManager.default.moveItem(at: part, to: url)
             let f = ProjectFile(url); autosave?.cancel(); autosave = nil
             file = f; isUntitled = false; project = p; isDirty = false; engine.open(audioFolder: f.audio); flush()
-            preferences.lastProject = url.path; NSDocumentController.shared.noteNewRecentDocumentURL(url)
+            preferences.lastProject = url.path; remember(song: url); NSDocumentController.shared.noteNewRecentDocumentURL(url)
             if wasUntitled { try? FileManager.default.removeItem(at: old.url.deletingLastPathComponent()) } else { old.discardAutosave() }
             return true
         } catch { notice = Notice(text: "The project couldn’t be saved. \(error.localizedDescription)", isError: true); return false }
