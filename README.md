@@ -605,7 +605,7 @@ crashes on some macOS 13 systems with Xcode 15.2 even for an empty package.
 
 ## Licence
 
-© 2026 WinLuisPlus. Faderwood is free software under the GNU General Public License, version 3
+© 2026–2027 WinLuisPlus. Faderwood is free software under the GNU General Public License, version 3
 or later, and comes with no warranty. See [LICENSE](LICENSE).
 
 The sample song "Kitchen Lights" is under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
